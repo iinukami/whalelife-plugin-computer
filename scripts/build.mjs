@@ -10,9 +10,16 @@ import { spawnSync } from 'node:child_process';
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
 if (process.platform !== 'win32' || Number(process.versions.node.split('.')[0]) < 24) throw Error('Build requires Windows and Node 24.');
 const csc = join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
-const compile = spawnSync(csc, ['/nologo', '/target:exe', '/platform:x64', '/optimize+', '/reference:System.Web.Extensions.dll', '/out:native\\SandboxRunner.exe', 'native\\SandboxRunner.cs'], { cwd: root, stdio: 'inherit', windowsHide: true });
-if (compile.error) throw compile.error;
-if (compile.status !== 0) throw Error('Native sandbox compilation failed.');
+for (const [name, references] of [['SandboxRunner', []], ['DesktopPointer', ['System.Drawing.dll', 'System.Windows.Forms.dll']]]) {
+  const output = join(root, 'native', name + '.exe');
+  const compile = spawnSync(csc, ['/nologo', '/target:exe', '/platform:x64', '/optimize+', '/reference:System.Web.Extensions.dll',
+    ...references.map(reference => '/reference:' + reference), '/out:' + output, join(root, 'native', name + '.cs')],
+  { cwd: root, stdio: 'inherit', windowsHide: true });
+  if (compile.error) throw compile.error;
+  if (compile.status !== 0) throw Error(name + ' compilation failed.');
+  if (!lstatSync(output).isFile() || readFileSync(output).subarray(0,2).toString('ascii') !== 'MZ')
+    throw Error(name + ' executable is missing or invalid.');
+}
 const dist = join(root, 'dist'), out = join(dist, 'computer');
 mkdirSync(dist, { recursive: true });
 if (lstatSync(dist).isSymbolicLink() || resolve(realpathSync(dist)).toLowerCase() !== dist.toLowerCase()) throw Error('Unsafe build root.');

@@ -17,7 +17,7 @@ import type { Executor } from './engine.ts';
 import { WindowsExecutor } from './executor.ts';
 import { renderPage } from './ui.ts';
 import { IndependentMouse, type MouseBackend } from './mouse.ts';
-import { MouseMuxClient } from './mousemux.ts';
+import { DesktopPointerClient } from './desktop-pointer.ts';
 
 const ROOT = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const PREFIX = '/plugins/computer';
@@ -93,7 +93,7 @@ export async function setup(ctx: Context, options: { root: string; hostRoot: str
   const protectedRoots = [resolve(options.hostRoot), root, backupRoot, scratch];
   const downloads = new Map<string, { path: string; sha256: string; sessionId: string; expires: number }>();
   const engine = new ComputerEngine({ settings, files, executor, scratchRoot: scratch,
-    mouse: new IndependentMouse(options.mouseBackend ?? new MouseMuxClient()),
+    mouse: new IndependentMouse(options.mouseBackend ?? new DesktopPointerClient()),
     trustedWorkspace: workspace, protectedRoots, signal: ctx.signal,
     async download(path, scope, sessionId) {
       const read = await files.readBytes(scope, path), token = randomBytes(24).toString('hex');

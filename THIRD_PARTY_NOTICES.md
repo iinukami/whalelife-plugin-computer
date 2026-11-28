@@ -6,4 +6,4 @@ Development dependencies are TypeScript (Apache-2.0), @types/node (MIT), and its
 
 The host-provided Node.js runtime is not redistributed by this plugin. The runtime's original license and notices continue to apply.
 
-The optional independent mouse feature interoperates with a separately installed MouseMux V3 through its local Web SDK protocol. The package includes no MouseMux executable, SDK library or assets. Use of MouseMux is subject to the vendor's own licensing terms.
+The independent pointer helper is part of this project. It uses the Windows desktop APIs and the system .NET Framework.

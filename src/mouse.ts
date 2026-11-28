@@ -47,7 +47,7 @@ export class IndependentMouse {
     signal.throwIfAborted();
     if (this.seat?.closed) {
       this.seat = undefined;
-      throw new ComputerError('mouse_disconnected', '上次使用的虚拟指针已断开。本次手势尚未提交，请先在 MouseMux 中核对指针状态。');
+      throw new ComputerError('mouse_disconnected', '上次使用的独立指针已断开。本次手势尚未提交，请先核对目标窗口。');
     }
     this.seat ??= await this.backend.begin(signal);
     const seat = this.seat;

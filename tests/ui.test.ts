@@ -418,7 +418,7 @@ test('virtual mouse starts ungranted and never probes or submits from page load 
   assert.equal(view.get('submit-mouse').disabled,true);
   assert.equal(view.get('panel-mouse').hidden,true);
   assert.deepEqual(view.requests.map(request => [request.method,request.path]),[['GET','/plugins/computer/api/state']]);
-  assert.match(view.html,/本机 MouseMux.*Web SDK.*Multiplex/);
+  assert.match(view.html,/插件自带的 Windows 指针，可以跨窗口移动/);
   assert.doesNotMatch(view.html,/已连接|<canvas|截图|截屏/);
   view.get('mouse-x').value = '10'; view.get('mouse-y').value = '20';
   await view.fire('mouse-form','submit'); assert.equal(taskRequests(view).length,0);

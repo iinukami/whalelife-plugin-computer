@@ -1,5 +1,5 @@
 id: computer
 name: 电脑与文件
-version: 0.2.0
+version: 0.3.0
 description: Windows 文件、文档、离线执行与独立鼠标，按能力授权
 apiVersion: "1.0.0"
