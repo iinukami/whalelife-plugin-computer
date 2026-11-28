@@ -35,6 +35,7 @@ export function requiredGrants(operation: FileOperation): Capability[] {
     case 'edit': return ['read', 'write'];
     case 'delete': return ['delete'];
     case 'restore': return ['restore', 'write'];
+    case 'mouse': return ['mouseControl'];
     case 'execute': return ['execute', ...(operation.inputs?.length ? ['read' as const] : []), ...(operation.outputs?.length ? ['write' as const] : [])];
   }
 }
@@ -49,7 +50,31 @@ const fields: Record<FileOperation['action'], string[]> = {
   backups: ['offset', 'limit'], restore: ['backupId', 'expectedSha256', 'createOnly'],
   document: ['path', 'title', 'paragraphs', 'format', 'expectedSha256', 'createOnly'],
   execute: ['runtime', 'code', 'inputs', 'outputs', 'timeoutSeconds'], deliver: ['path'],
+  mouse: ['gesture', 'x', 'y', 'toX', 'toY', 'button', 'delta', 'durationMs'],
 };
+const mouseFields = {
+  move: ['action', 'gesture', 'x', 'y'],
+  click: ['action', 'gesture', 'x', 'y', 'button'],
+  drag: ['action', 'gesture', 'x', 'y', 'toX', 'toY', 'button', 'durationMs'],
+  scroll: ['action', 'gesture', 'x', 'y', 'delta'],
+} as const;
+function validateMouse(op: Record<string, unknown>): void {
+  if (!Object.hasOwn(op, 'action') || !Object.hasOwn(op, 'gesture') || typeof op.gesture !== 'string' ||
+      !Object.hasOwn(mouseFields, op.gesture)) throw new ComputerError('input', '鼠标动作必须为移动、点击、拖拽或滚动。');
+  const allowed: readonly string[] = mouseFields[op.gesture as keyof typeof mouseFields];
+  if (Object.keys(op).some(key => !allowed.includes(key))) throw new ComputerError('input', '鼠标动作含多余或相冲字段。');
+  const coordinateKeys = op.gesture === 'drag' ? ['x', 'y', 'toX', 'toY'] : ['x', 'y'];
+  for (const key of coordinateKeys) if (!Object.hasOwn(op, key) || !Number.isSafeInteger(op[key]) ||
+      (op[key] as number) < -32768 || (op[key] as number) > 32767)
+    throw new ComputerError('input', '鼠标坐标必须为 -32768–32767 的整数绝对像素。');
+  if (Object.hasOwn(op, 'button') && !['left', 'right', 'middle'].includes(op.button as string))
+    throw new ComputerError('input', '鼠标按钮必须为 left、right 或 middle。');
+  if (Object.hasOwn(op, 'durationMs') && (!Number.isSafeInteger(op.durationMs) || (op.durationMs as number) < 50 || (op.durationMs as number) > 2000))
+    throw new ComputerError('input', '拖拽时长必须为 50–2000 毫秒的整数。');
+  if (op.gesture === 'scroll' && (!Object.hasOwn(op, 'delta') || !Number.isSafeInteger(op.delta) ||
+      (op.delta as number) < -1200 || (op.delta as number) > 1200 || op.delta === 0))
+    throw new ComputerError('input', '滚动量必须为 -1200–1200 的非零整数。');
+}
 export function parseOperations(value: unknown): FileOperation[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > 16) throw new ComputerError('input', '每项任务须包含 1–16 个动作。');
   let total = 0, nodes = 0;
@@ -67,6 +92,7 @@ export function parseOperations(value: unknown): FileOperation[] {
     if (typeof op.action !== 'string' || !Object.hasOwn(fields, op.action) ||
       Object.keys(op).some(k => k !== 'action' && !fields[op.action as FileOperation['action']].includes(k)))
       throw new ComputerError('input', '未知动作或多余字段。');
+    if (op.action === 'mouse') validateMouse(op);
     for (const key of ['path', 'query', 'text', 'find', 'replace', 'backupId', 'title', 'code'])
       if (op[key] !== undefined && (typeof op[key] !== 'string' || (op[key] as string).length > (['code', 'text'].includes(key) ? 256000 : 4000)))
         throw new ComputerError('input', `动作字段 ${key} 格式或长度无效。`);

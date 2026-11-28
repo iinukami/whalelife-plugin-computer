@@ -408,3 +408,142 @@ test('failed or interrupted saves always release editor locks and keep the submi
     assert.equal(taskRequests(view).length,1); assert.doesNotMatch(view.get('editor-note').textContent,/写入并核验完成/);
   }
 });
+
+test('virtual mouse starts ungranted and never probes or submits from page load or settings', async () => {
+  const view = await page({configure:state => {
+    delete state.settings.grants.mouseControl; // Existing settings have no prior mouse authorization.
+    state.availability.mouseControl = {available:true}; // This must not become a connection claim or authorization.
+  }});
+  assert.equal(view.get('grant-mouseControl').checked,false);
+  assert.equal(view.get('submit-mouse').disabled,true);
+  assert.equal(view.get('panel-mouse').hidden,true);
+  assert.deepEqual(view.requests.map(request => [request.method,request.path]),[['GET','/plugins/computer/api/state']]);
+  assert.match(view.html,/本机 MouseMux.*Web SDK.*Multiplex/);
+  assert.doesNotMatch(view.html,/已连接|<canvas|截图|截屏/);
+  view.get('mouse-x').value = '10'; view.get('mouse-y').value = '20';
+  await view.fire('mouse-form','submit'); assert.equal(taskRequests(view).length,0);
+  view.get('grant-mouseControl').checked = true;
+  await view.fire('settings-form','submit');
+  assert.equal(view.requests.find(request => request.path.endsWith('/settings'))!.body.settings.grants.mouseControl,true);
+  assert.equal(view.get('submit-mouse').disabled,false);
+  assert.equal(taskRequests(view).length,0);
+  assert.ok(view.requests.every(request => /\/api\/(?:state|settings)$/.test(request.path)));
+  view.get('grant-mouseControl').checked = false; await view.fire('settings-form','submit');
+  await view.fire('mouse-form','submit'); assert.equal(taskRequests(view).length,0);
+});
+
+test('virtual mouse sends exactly one bounded complete gesture and reports only backend submission', async () => {
+  const view = await page({configure:state => {
+    for (const cap of CAPABILITIES) state.settings.grants[cap] = false;
+    state.settings.grants.mouseControl = true;
+  },task:ops => result('mouse',{status:'submitted',gesture:(ops[0] as any).gesture})});
+  view.get('mouse-x').value = '-32768'; view.get('mouse-y').value = '32767';
+  await view.fire('mouse-form','submit');
+  assert.deepEqual(taskRequests(view).at(-1)!.body.operations,[{action:'mouse',gesture:'move',x:-32768,y:32767}]);
+  assert.equal(view.get('mouse-button').disabled,true); assert.equal(view.get('mouse-to-x').disabled,true); assert.equal(view.get('mouse-delta').disabled,true);
+  view.get('mouse-gesture').value = 'click'; await view.fire('mouse-gesture','change');
+  assert.equal(view.get('mouse-button-field').hidden,false); assert.equal(view.get('mouse-button').disabled,false);
+  for (const button of ['left','right','middle']) {
+    view.get('mouse-button').value = button; await view.fire('mouse-form','submit');
+    assert.deepEqual(taskRequests(view).at(-1)!.body.operations,[{action:'mouse',gesture:'click',x:-32768,y:32767,button}]);
+  }
+  view.get('mouse-gesture').value = 'drag'; await view.fire('mouse-gesture','change');
+  assert.equal(view.get('mouse-drag-fields').hidden,false); assert.equal(view.get('mouse-to-x').disabled,false);
+  view.get('mouse-button').value = 'left'; view.get('mouse-to-x').value = '32767'; view.get('mouse-to-y').value = '-32768';
+  for (const durationMs of [50,2000]) {
+    view.get('mouse-duration').value = String(durationMs); await view.fire('mouse-form','submit');
+    assert.deepEqual(taskRequests(view).at(-1)!.body.operations,[{action:'mouse',gesture:'drag',x:-32768,y:32767,button:'left',toX:32767,toY:-32768,durationMs}]);
+  }
+  view.get('mouse-gesture').value = 'scroll'; await view.fire('mouse-gesture','change');
+  assert.equal(view.get('mouse-button-field').hidden,true); assert.equal(view.get('mouse-drag-fields').hidden,true); assert.equal(view.get('mouse-scroll-field').hidden,false);
+  for (const delta of [-1200,1200]) {
+    view.get('mouse-delta').value = String(delta); await view.fire('mouse-form','submit');
+    assert.deepEqual(taskRequests(view).at(-1)!.body.operations,[{action:'mouse',gesture:'scroll',x:-32768,y:32767,delta}]);
+  }
+  assert.equal(taskRequests(view).length,8);
+  assert.match(view.get('mouse-result').textContent,/已提交给后端/);
+  assert.match(view.get('mouse-result').textContent,/未核验目标是否响应/);
+  assert.match(view.get('notice').textContent,/已提交给后端；未核验目标响应/);
+  assert.doesNotMatch(view.get('mouse-result').textContent + view.get('notice').textContent,/操作已完成|虚拟鼠标：完成|已命中|已连接/);
+});
+
+test('virtual mouse validates required integers, ranges and gesture choices before issuing a task', async () => {
+  const view = await page({configure:state => { state.settings.grants.mouseControl = true; }});
+  const values: Record<string,string> = {'mouse-gesture':'move','mouse-x':'10','mouse-y':'20','mouse-button':'left','mouse-to-x':'30','mouse-to-y':'40','mouse-duration':'300','mouse-delta':'120'};
+  const invalid: [string,string,string][] = [
+    ...['',' ','32768','-32769','0.5','NaN','Infinity'].map(value => ['move','mouse-x',value] as [string,string,string]),
+    ['move','mouse-y','32768'], ['drag','mouse-to-x','-32769'], ['drag','mouse-to-y',''],
+    ...['49','2001','1.5',''].map(value => ['drag','mouse-duration',value] as [string,string,string]),
+    ...['0','-0','1201','-1201','0.5',''].map(value => ['scroll','mouse-delta',value] as [string,string,string]),
+    ['click','mouse-button','double'], ['drag','mouse-button','none'], ['move','mouse-gesture','press'],
+  ];
+  for (const [gesture,id,value] of invalid) {
+    for (const [field,valid] of Object.entries(values)) view.get(field).value = valid;
+    view.get('mouse-gesture').value = gesture; view.get(id).value = value;
+    await view.fire('mouse-form','submit');
+    assert.equal(taskRequests(view).length,0,gesture + ' must reject invalid ' + id + ': ' + value);
+    assert.equal(view.get('notice').className,'notice error');
+  }
+});
+
+test('pending mouse submission locks all gesture controls and prevents overlap with tasks or settings', async () => {
+  const entered = deferred(), release = deferred();
+  const view = await page({configure:state => { state.settings.grants.mouseControl = true; },task:async () => {
+    entered.resolve(); await release.promise; return result('mouse',{status:'submitted',gesture:'drag'});
+  }});
+  view.get('mouse-gesture').value = 'drag'; await view.fire('mouse-gesture','change');
+  for (const id of ['mouse-x','mouse-y','mouse-to-x','mouse-to-y']) view.get(id).value = '10';
+  const pending = view.fire('mouse-form','submit');
+  try {
+    await entered.promise;
+    for (const id of ['submit-mouse','mouse-gesture','mouse-x','mouse-y','mouse-to-x','mouse-to-y','mouse-button','mouse-duration','save-settings']) assert.equal(view.get(id).disabled,true,id);
+    await view.fire('mouse-form','submit'); await view.fire('browse-form','submit'); await view.fire('settings-form','submit');
+    assert.equal(taskRequests(view).length,1); assert.equal(view.requests.filter(request => request.path.endsWith('/settings')).length,0);
+    assert.equal(view.get('submit-mouse').disabled,true);
+  } finally { release.resolve(); await pending; }
+  for (const id of ['submit-mouse','mouse-gesture','mouse-x','mouse-y','mouse-to-x','mouse-to-y','mouse-button','mouse-duration','save-settings']) assert.equal(view.get(id).disabled,false,id);
+  assert.equal(view.get('mouse-delta').disabled,true);
+  assert.equal(taskRequests(view).length,1);
+});
+
+test('uncertain mouse receipts and transport failures never claim success or replay gestures', async () => {
+  const attack = '<img src=x onerror=alert(1)> 提交状态不确定';
+  const cases: (() => TaskResult)[] = [
+    () => result('mouse',{status:'completed'}),
+    () => result('mouse',{}),
+    () => ({id:'task-fixture',state:'completed',steps:[]}),
+    () => result('mouse',attack,false),
+    () => { throw new Error(attack); },
+  ];
+  for (const task of cases) {
+    const view = await page({configure:state => { state.settings.grants.mouseControl = true; },task});
+    view.get('mouse-x').value = '10'; view.get('mouse-y').value = '20';
+    await view.fire('mouse-form','submit'); await flush();
+    assert.equal(taskRequests(view).length,1);
+    const display = view.get('mouse-result').textContent + view.get('notice').textContent;
+    assert.match(display,/动作可能已发生/); assert.match(display,/核对目标响应/);
+    assert.doesNotMatch(display,/已完成|已提交给后端|已命中|已连接/);
+    assert.equal(view.get('submit-mouse').disabled,false); assert.equal(view.get('mouse-x').disabled,false);
+    assert.equal(view.get('mouse-x').value,'10'); assert.equal(view.get('mouse-y').value,'20');
+    assert.equal(view.nodes.filter(node => node.tagName === 'IMG').length,0);
+  }
+});
+
+test('a new mouse submission replaces the previous receipt even if its request fails', async () => {
+  const entered = deferred(), release = deferred(); let calls = 0;
+  const view = await page({configure:state => { state.settings.grants.mouseControl = true; },task:async () => {
+    if (++calls === 1) return result('mouse',{status:'submitted',gesture:'move'});
+    entered.resolve(); await release.promise; throw new Error('synthetic connection failure');
+  }});
+  view.get('mouse-x').value = '10'; view.get('mouse-y').value = '20'; await view.fire('mouse-form','submit');
+  assert.match(view.get('mouse-result').textContent,/已提交给后端/);
+  view.get('mouse-x').value = '30'; const pending = view.fire('mouse-form','submit');
+  try {
+    await entered.promise;
+    assert.match(view.get('mouse-result').textContent,/正在提交本次手势/);
+    assert.doesNotMatch(view.get('mouse-result').textContent,/已提交给后端/);
+  } finally { release.resolve(); await pending; }
+  assert.match(view.get('mouse-result').textContent,/动作可能已发生/);
+  assert.doesNotMatch(view.get('mouse-result').textContent,/已提交给后端/);
+  assert.equal(view.get('mouse-x').value,'30'); assert.equal(taskRequests(view).length,2);
+});

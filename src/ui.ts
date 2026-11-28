@@ -20,6 +20,7 @@ export function renderPage(): string {
 <button type="button" data-tab="files" role="tab" aria-selected="true" aria-controls="panel-files">文件</button>
 <button type="button" data-tab="documents" role="tab" aria-selected="false" aria-controls="panel-documents">生成文档</button>
 <button type="button" data-tab="execute" role="tab" aria-selected="false" aria-controls="panel-execute">离线执行</button>
+<button type="button" data-tab="mouse" role="tab" aria-selected="false" aria-controls="panel-mouse">虚拟鼠标</button>
 <button type="button" data-tab="backups" role="tab" aria-selected="false" aria-controls="panel-backups">恢复文件</button>
 <button type="button" data-tab="settings" role="tab" aria-selected="false" aria-controls="panel-settings">授权与设置</button>
 <button type="button" data-tab="tasks" role="tab" aria-selected="false" aria-controls="panel-tasks">最近任务</button>
@@ -32,6 +33,15 @@ export function renderPage(): string {
 <form id="mkdir-form" class="spaced"><label for="mkdir-path">新建文件夹</label><div class="row"><input id="mkdir-path" class="grow" required placeholder="例如 reports"><button data-requires="write" disabled>创建文件夹</button></div></form><div id="files-result" class="result" aria-live="polite"></div></section>
 <section id="panel-documents" class="panel" role="tabpanel" hidden><h2>生成文档</h2><p class="muted">填写标题和正文，生成的文件保留在指定目录；完成后可获取下载。</p><form id="document-form"><div class="grid"><div><label for="document-format">格式</label><select id="document-format"><option value="docx">Word 文档（.docx）</option><option value="md">Markdown（.md）</option><option value="html">网页文档（.html）</option></select></div><div><label for="document-path">保存路径</label><input id="document-path" required placeholder="例如 reports/说明.docx"></div></div><label for="document-title">文档标题</label><input id="document-title" required maxlength="1000"><label for="document-body">正文段落</label><textarea id="document-body" rows="12" placeholder="用空行分隔段落"></textarea><p class="muted">此入口只创建新文件，已有同名文件会保留。需要修改时请先读取文件。</p><button class="primary" data-requires="write" disabled>生成文档</button></form><div id="documents-result" class="result" aria-live="polite"></div></section>
 <section id="panel-execute" class="panel" role="tabpanel" hidden><h2>离线执行</h2><p id="execute-availability" class="notice">正在核验本机执行环境…</p><p class="muted">首版支持 Node.js，PowerShell 尚未验收，暂不开放。只使用本机已有工具与本地依赖，代码无法直接联网；输入文件须明确列出，输出只按下面的设置保存。</p><form id="execute-form"><div class="grid"><div><label for="execute-runtime">运行方式</label><select id="execute-runtime"><option value="node">Node.js（首版支持）</option><option value="powershell" disabled>PowerShell（未验收，暂不可用）</option></select></div><div><label for="execute-timeout">本次超时（秒）</label><input id="execute-timeout" type="number" min="1" step="1" value="60" required></div></div><label for="execute-code">代码</label><textarea id="execute-code" class="code" rows="12" spellcheck="false" required></textarea><label for="execute-inputs">输入文件（可选，每行一项）</label><textarea id="execute-inputs" class="code compact" placeholder="原文件路径 => 运行环境中的相对文件名"></textarea><label for="execute-output">保存一个输出文件（可选）</label><input id="execute-output" class="code" placeholder="运行环境中的相对文件名 => 目标路径"><p class="muted">输出保存为新文件；不会覆盖已有同名文件。代码运行成功与文件保存成功分别显示。</p><button class="primary" data-requires="execute" disabled>开始执行</button></form><div id="execute-result" class="result" aria-live="polite"></div></section>
+<section id="panel-mouse" class="panel" role="tabpanel" hidden><h2>鲸鲸的虚拟鼠标</h2>
+<p class="muted">在本机 MouseMux 中开启 Web SDK 服务并选择 Multiplex 模式，再到“授权与设置”勾选虚拟鼠标控制。</p>
+<p class="muted">每次提交一个完整手势。坐标使用整个桌面的绝对像素，不是网页内坐标；左侧或上方显示器可使用负数。请先确认目标位置，提交后自行核对目标响应。不会自动重试。</p>
+<form id="mouse-form"><label for="mouse-gesture">手势</label><select id="mouse-gesture"><option value="move">移动</option><option value="click">单击（按下并松开）</option><option value="drag">拖动（按下、移动并松开）</option><option value="scroll">滚动</option></select>
+<div class="grid"><div><label for="mouse-x">起始或目标 X 坐标</label><input id="mouse-x" type="number" min="-32768" max="32767" step="1" required></div><div><label for="mouse-y">起始或目标 Y 坐标</label><input id="mouse-y" type="number" min="-32768" max="32767" step="1" required></div></div>
+<div id="mouse-button-field" hidden><label for="mouse-button">鼠标按键</label><select id="mouse-button" disabled><option value="left">左键</option><option value="right">右键</option><option value="middle">中键</option></select></div>
+<div id="mouse-drag-fields" hidden><div class="grid"><div><label for="mouse-to-x">拖动终点 X 坐标</label><input id="mouse-to-x" type="number" min="-32768" max="32767" step="1" required disabled></div><div><label for="mouse-to-y">拖动终点 Y 坐标</label><input id="mouse-to-y" type="number" min="-32768" max="32767" step="1" required disabled></div></div><label for="mouse-duration">拖动时长（毫秒，50–2000）</label><input id="mouse-duration" type="number" min="50" max="2000" step="1" value="300" required disabled></div>
+<div id="mouse-scroll-field" hidden><label for="mouse-delta">滚动量（正数向上，负数向下）</label><input id="mouse-delta" type="number" min="-1200" max="1200" step="1" value="120" required disabled><small>填写 -1200 至 1200 的非零整数，通常以 120 为一格。</small></div>
+<div class="actions"><button id="submit-mouse" class="primary" data-requires="mouseControl" disabled>提交一次手势</button></div></form><div id="mouse-result" class="result" aria-live="polite"></div></section>
 <section id="panel-backups" class="panel" role="tabpanel" hidden><h2>恢复文件</h2><p class="muted">这里仅列出本插件保留的副本。查看需要读取权限；恢复需要同时开放恢复与写入权限。恢复前会核对目标文件当前版本；如目标已变化，请重新读取后再恢复。</p><button type="button" id="load-backups" data-requires="read" disabled>查看可恢复副本</button><ul id="backup-list" class="list"></ul><button id="backup-more" type="button" data-requires="read" hidden disabled>加载更多</button><div id="backup-choice" hidden><h3 id="backup-choice-title"></h3><label for="restore-mode">目标文件状态</label><select id="restore-mode"><option value="new">目标文件不存在</option><option value="existing">替换已在“文件”页读取的当前版本</option></select><p class="muted">替换且内容有变化时会保留当前版本；内容相同则不改写。仅当已读取文件与所选副本路径一致时可替换。</p><button type="button" id="restore-backup" class="primary" data-requires="restore write" disabled>恢复所选副本</button></div><div id="backups-result" class="result" aria-live="polite"></div></section>
 <section id="panel-settings" class="panel" role="tabpanel" hidden><h2>授权与设置</h2><p class="muted">勾选允许使用的能力后保存。取消勾选影响随后启动的任务，已启动任务按原授权完成；显式取消、停用与超时仍然有效。</p><form id="settings-form"><div class="grid">
 <div class="grant"><label class="check"><input id="grant-read" type="checkbox">读取与搜索文件</label><small>浏览目录、读取文件及获取下载。</small></div>
@@ -39,6 +49,7 @@ export function renderPage(): string {
 <div class="grant"><label class="check"><input id="grant-delete" type="checkbox">删除文件</label><small>先保留可恢复副本，再删除原文件。</small></div>
 <div class="grant"><label class="check"><input id="grant-restore" type="checkbox">恢复文件</label><small>查看本插件副本并恢复对应版本。</small></div>
 <div class="grant"><label class="check"><input id="grant-execute" type="checkbox">执行命令与脚本</label><small id="grant-execute-note">仅在离线隔离环境可用时开放执行。</small></div>
+<div class="grant"><label class="check"><input id="grant-mouseControl" type="checkbox">控制鲸鲸的虚拟鼠标</label><small>默认关闭。允许提交移动、单击、拖动与滚动手势；需本机 MouseMux Web SDK 服务。</small></div>
 <div class="grant"><label class="check"><input id="grant-installDependencies" type="checkbox">安装任务依赖</label><small id="grant-installDependencies-note">仅限任务专用环境；当前功能尚未开放。</small></div>
 <div class="grant"><label class="check"><input id="grant-manageSoftware" type="checkbox">管理系统软件</label><small id="grant-manageSoftware-note">安装、升级与卸载系统软件；当前功能尚未开放。</small></div>
 <div class="grant"><label class="check"><input id="grant-autonomous" type="checkbox">允许自主调用</label><small>允许自主性插件发起任务，仍须满足其他能力与目录授权。</small></div></div>
@@ -49,8 +60,8 @@ export function renderPage(): string {
 'use strict';
 (() => {
   const BASE = '/plugins/computer';
-  const capabilities = ['read', 'write', 'delete', 'restore', 'execute', 'installDependencies', 'manageSoftware', 'autonomous'];
-  const actionNames = {list:'浏览目录',search:'搜索文件',read:'读取文件',write:'保存文件',edit:'编辑文件',delete:'删除文件',mkdir:'创建文件夹',backups:'查看副本',restore:'恢复文件',document:'生成文档',execute:'执行代码',deliver:'提供下载'};
+  const capabilities = ['read', 'write', 'delete', 'restore', 'execute', 'mouseControl', 'installDependencies', 'manageSoftware', 'autonomous'];
+  const actionNames = {list:'浏览目录',search:'搜索文件',read:'读取文件',write:'保存文件',edit:'编辑文件',delete:'删除文件',mkdir:'创建文件夹',backups:'查看副本',restore:'恢复文件',document:'生成文档',execute:'执行代码',deliver:'提供下载',mouse:'虚拟鼠标'};
   const stateNames = {completed:'已完成',failed:'失败',cancelled:'已取消',running:'执行中',queued:'等待中'};
   let state = null, busy = false, loaded = null, listing = null, backupOffset, selectedBackup = null;
   const el = id => document.getElementById(id);
@@ -74,6 +85,7 @@ export function renderPage(): string {
   function gates() {
     document.querySelectorAll('[data-requires]').forEach(button => { button.disabled = busy || !allowed(button.dataset.requires); button.title = allowed(button.dataset.requires) ? '' : '请先在“授权与设置”中开放此能力；执行能力还须满足本机环境要求。'; });
     el('save-settings').disabled = busy || !state;
+    mouseFields();
   }
   function need(capability) {
     if (busy) { say('当前操作尚未结束，请稍候。', true); return false; }
@@ -144,9 +156,20 @@ export function renderPage(): string {
     if (['created','updated','restored'].includes(value.outcome)) return value.verified === true ? '写入并核验完成。' : '已返回写入结果，未提供读回核验记录；请先读取核对。';
     return '';
   }
-  function renderResults(target, result) {
-    target.replaceChildren(text('h3',stateNames[result.state] || '任务结果'));
+  const mouseSubmitted = step => step.ok === true && step.result?.status === 'submitted';
+  const mouseUncertain = '未取得本次手势的明确提交回执，动作可能已发生；请先核对目标响应，勿直接重复提交。';
+  function renderResults(target, result, mouseOnly = false) {
+    target.replaceChildren(text('h3',mouseOnly || result.steps?.some(step => step.action === 'mouse') ? '虚拟鼠标回执' : stateNames[result.state] || '任务结果'));
+    if (mouseOnly && !result.steps?.some(step => step.action === 'mouse')) target.append(text('p',mouseUncertain,'danger'));
     for (const step of result.steps || []) {
+      if (mouseOnly && step.action !== 'mouse') continue;
+      if (step.action === 'mouse') {
+        const submitted = mouseSubmitted(step), row = text('div','');
+        row.append(text('p','虚拟鼠标：' + (submitted ? '已提交给后端' : '提交状态待核对'),submitted ? '' : 'danger'));
+        if (!step.ok && step.error) row.append(text('p',step.error,'danger'));
+        row.append(text('p',submitted ? '输入命令已提交给鲸鲸的虚拟鼠标；未核验目标是否响应，请自行核对。不会自动重试。' : mouseUncertain,'muted'));
+        target.append(row); continue;
+      }
       const executionFailed = step.action === 'execute' && step.result && (step.result.status !== 'completed' || step.result.exitCode !== 0 || step.result.importError || step.result.cleanupError);
       const succeeded = step.ok && !executionFailed;
       const row = text('div',''); row.append(text('p',(actionNames[step.action] || '操作') + '：' + (succeeded ? '完成' : '未完成'),succeeded ? '' : 'danger'));
@@ -186,15 +209,23 @@ export function renderPage(): string {
   }
   async function task(operations, capability, target, consume) {
     if (!need(capability)) return;
-    busy = true; gates(); say('正在执行，请稍候…');
+    const mouseOnly = operations.length > 0 && operations.every(operation => operation.action === 'mouse');
+    busy = true; gates(); say(mouseOnly ? '正在提交本次手势，请稍候…' : '正在执行，请稍候…');
+    if (mouseOnly && target) target.replaceChildren(text('p','正在提交本次手势，请稍候…'));
     try {
       const result = await api('task',{operations});
-      if (target) renderResults(target,result);
+      if (target) renderResults(target,result,mouseOnly);
       if (consume) await consume(result);
-      say(result.state === 'completed' ? '操作已完成。' : result.state === 'cancelled' ? '任务已取消，请核对已完成的步骤。' : '任务未全部完成，请查看结果；不要盲目重复操作。',result.state !== 'completed');
+      if (mouseOnly) {
+        const submitted = result.state === 'completed' && result.steps?.length === operations.length && result.steps.every(step => step.action === 'mouse' && mouseSubmitted(step));
+        say(submitted ? '本次手势已提交给后端；未核验目标响应，请自行核对。' : mouseUncertain,!submitted);
+      } else say(result.state === 'completed' ? '操作已完成。' : result.state === 'cancelled' ? '任务已取消，请核对已完成的步骤。' : '任务未全部完成，请查看结果；不要盲目重复操作。',result.state !== 'completed');
       try { await refresh(); } catch { say('已收到操作结果，但刷新状态失败。请保留当前结果并稍后刷新。',true); }
       return result;
-    } catch (error) { say(errorMessage(error),true); }
+    } catch (error) {
+      if (mouseOnly && target) target.replaceChildren(text('h3','虚拟鼠标回执'),text('p',mouseUncertain,'danger'),text('p',errorMessage(error),'muted'));
+      say(mouseOnly ? mouseUncertain + ' ' + errorMessage(error) : errorMessage(error),true);
+    }
     finally { busy = false; gates(); }
   }
   const success = result => result.steps?.find(step => step.ok)?.result;
@@ -287,6 +318,39 @@ export function renderPage(): string {
       const output = el('execute-output').value.trim(), outputs = [];
       if (output) { const [name,path] = mapping(output,'输出文件'); outputs.push({name,path,createOnly:true}); }
       task([{action:'execute',runtime,code:el('execute-code').value,timeoutSeconds,inputs,outputs}],'execute',el('execute-result'));
+    } catch (error) { say(errorMessage(error),true); }
+  });
+  function mouseFields() {
+    const gesture = el('mouse-gesture').value, button = gesture === 'click' || gesture === 'drag', drag = gesture === 'drag', scroll = gesture === 'scroll';
+    el('mouse-button-field').hidden = !button; el('mouse-drag-fields').hidden = !drag; el('mouse-scroll-field').hidden = !scroll;
+    for (const id of ['mouse-gesture','mouse-x','mouse-y']) el(id).disabled = busy;
+    el('mouse-button').disabled = busy || !button;
+    for (const id of ['mouse-to-x','mouse-to-y','mouse-duration']) el(id).disabled = busy || !drag;
+    el('mouse-delta').disabled = busy || !scroll;
+  }
+  el('mouse-gesture').addEventListener('change',mouseFields);
+  el('mouse-form').addEventListener('submit',event => {
+    event.preventDefault(); if (!need('mouseControl')) return;
+    try {
+      const gesture = el('mouse-gesture').value;
+      if (!['move','click','drag','scroll'].includes(gesture)) throw new Error('请选择移动、单击、拖动或滚动。');
+      const integer = (id, name, min, max) => {
+        const raw = el(id).value.trim(), value = Number(raw);
+        if (!raw || !Number.isSafeInteger(value) || value < min || value > max) throw new Error(name + '须填写 ' + min + ' 至 ' + max + ' 的整数。');
+        return value;
+      };
+      const operation = {action:'mouse',gesture,x:integer('mouse-x','X 坐标',-32768,32767),y:integer('mouse-y','Y 坐标',-32768,32767)};
+      if (gesture === 'click' || gesture === 'drag') {
+        const button = el('mouse-button').value;
+        if (!['left','right','middle'].includes(button)) throw new Error('请选择左键、右键或中键。');
+        operation.button = button;
+      }
+      if (gesture === 'drag') Object.assign(operation,{toX:integer('mouse-to-x','终点 X 坐标',-32768,32767),toY:integer('mouse-to-y','终点 Y 坐标',-32768,32767),durationMs:integer('mouse-duration','拖动时长',50,2000)});
+      if (gesture === 'scroll') {
+        operation.delta = integer('mouse-delta','滚动量',-1200,1200);
+        if (operation.delta === 0) throw new Error('滚动量不能为零。');
+      }
+      return task([operation],'mouseControl',el('mouse-result'));
     } catch (error) { say(errorMessage(error),true); }
   });
   function loadBackups(append = false) {

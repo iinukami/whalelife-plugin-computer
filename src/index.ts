@@ -16,6 +16,8 @@ import { ComputerEngine } from './engine.ts';
 import type { Executor } from './engine.ts';
 import { WindowsExecutor } from './executor.ts';
 import { renderPage } from './ui.ts';
+import { IndependentMouse, type MouseBackend } from './mouse.ts';
+import { MouseMuxClient } from './mousemux.ts';
 
 const ROOT = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const PREFIX = '/plugins/computer';
@@ -46,7 +48,7 @@ export function toolProjection(result: TaskResult) {
   const projected = { id: result.id, state: result.state, truncated: true, message: '本批返回内容较多，已省略正文。请缩小读取范围或分开查询；不要重放已经完成的动作。',
     steps: result.steps.map(step => ({ action: step.action, ok: step.ok, error: step.error,
       result: step.result && typeof step.result === 'object' ? Object.fromEntries(Object.entries(step.result).filter(([k]) =>
-        ['path','sha256','bytes','backupId','outcome','verified','status','exitCode','truncated','total','nextOffset','url','name','reason','outputsImported','saved','importError','cleanupError'].includes(k))) : undefined })) };
+        ['path','sha256','bytes','backupId','outcome','verified','gesture','status','exitCode','truncated','total','nextOffset','url','name','reason','outputsImported','saved','importError','cleanupError'].includes(k))) : undefined })) };
   if (Buffer.byteLength(JSON.stringify(projected)) <= 56000) return projected;
   // Even metadata can be large (many long output paths). Keep completion evidence
   // without returning an unbounded body or pretending partially imported files vanished.
@@ -56,7 +58,7 @@ export function toolProjection(result: TaskResult) {
       const unchangedOutputs = Array.isArray(data?.saved) ? data.saved.flatMap((item, index) =>
         item && typeof item === 'object' && item.outcome === 'unchanged' ? [index + 1] : []) : undefined;
       return { action: step.action, ok: step.ok, error: step.error?.slice(0, 512), result: data && typeof data === 'object' ? {
-        status: data.status, exitCode: data.exitCode, outcome: data.outcome, verified: data.verified, outputsImported: data.outputsImported,
+        status: data.status, gesture: data.gesture, exitCode: data.exitCode, outcome: data.outcome, verified: data.verified, outputsImported: data.outputsImported,
         savedCount: Array.isArray(data.saved) ? data.saved.length : undefined,
         unchangedCount: unchangedOutputs?.length, unchangedOutputs,
         importError: typeof data.importError === 'string' ? data.importError.slice(0, 512) : undefined,
@@ -67,7 +69,7 @@ export function toolProjection(result: TaskResult) {
 export async function apply(ctx: Context) {
   return setup(ctx, { root: ROOT, hostRoot: process.cwd() });
 }
-export async function setup(ctx: Context, options: { root: string; hostRoot: string; executor?: Executor & Pick<WindowsExecutor, 'probe'> }) {
+export async function setup(ctx: Context, options: { root: string; hostRoot: string; executor?: Executor & Pick<WindowsExecutor, 'probe'>; mouseBackend?: MouseBackend }) {
   if (typeof ctx.tools.registerTransient !== 'function') {
     ctx.logger.warn('电脑与文件插件需要临时工具接口；当前宿主不支持，未注册文件能力。'); return;
   }
@@ -91,6 +93,7 @@ export async function setup(ctx: Context, options: { root: string; hostRoot: str
   const protectedRoots = [resolve(options.hostRoot), root, backupRoot, scratch];
   const downloads = new Map<string, { path: string; sha256: string; sessionId: string; expires: number }>();
   const engine = new ComputerEngine({ settings, files, executor, scratchRoot: scratch,
+    mouse: new IndependentMouse(options.mouseBackend ?? new MouseMuxClient()),
     trustedWorkspace: workspace, protectedRoots, signal: ctx.signal,
     async download(path, scope, sessionId) {
       const read = await files.readBytes(scope, path), token = randomBytes(24).toString('hex');
@@ -100,7 +103,7 @@ export async function setup(ctx: Context, options: { root: string; hostRoot: str
       return { name: basename(read.path), url: `${PREFIX}/download?token=${token}`, expiresInSeconds: 1800 };
     },
   });
-  ctx.effect(() => () => { downloads.clear(); });
+  ctx.effect(() => async () => { downloads.clear(); await engine.releaseMouse(true); });
   async function run(ops: unknown, session: ToolSession, signal?: AbortSignal) {
     const operations = parseOperations(ops);
     return engine.run(operations, current => authorizeOrigin(session, current.grants, async () => {
@@ -109,7 +112,12 @@ export async function setup(ctx: Context, options: { root: string; hostRoot: str
     }), signal ?? session.signal);
   }
   const actionProperties = {
-    action: { type: 'string', enum: ['list','search','read','write','edit','delete','mkdir','backups','restore','document','execute','deliver'] },
+    action: { type: 'string', enum: ['list','search','read','write','edit','delete','mkdir','backups','restore','document','execute','deliver','mouse'] },
+    gesture: { type: 'string', enum: ['move','click','drag','scroll'] },
+    x: { type: 'integer', minimum: -32768, maximum: 32767 }, y: { type: 'integer', minimum: -32768, maximum: 32767 },
+    toX: { type: 'integer', minimum: -32768, maximum: 32767 }, toY: { type: 'integer', minimum: -32768, maximum: 32767 },
+    button: { type: 'string', enum: ['left','right','middle'] },
+    delta: { type: 'integer', minimum: -1200, maximum: 1200 }, durationMs: { type: 'integer', minimum: 50, maximum: 2000 },
     path: { type: 'string' }, query: { type: 'string' }, content: { type: 'boolean' }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1 },
     text: { type: 'string' }, find: { type: 'string' }, replace: { type: 'string' }, expectedSha256: { type: 'string' }, createOnly: { type: 'boolean' },
     backupId: { type: 'string' }, title: { type: 'string' }, paragraphs: { type: 'array', items: { type: 'string' } }, format: { type: 'string', enum: ['docx','md','html'] },
@@ -118,8 +126,8 @@ export async function setup(ctx: Context, options: { root: string; hostRoot: str
     outputs: { type: 'array', items: { type: 'object', properties: { name: { type:'string' }, path: { type:'string' }, expectedSha256:{type:'string'},createOnly:{type:'boolean'} }, required:['name','path'], additionalProperties:false } },
   };
   ctx.tools.registerTransient<{ operations: unknown }>({
-    name: 'computer_task', danger: 'full', origin: { platform: '本地电脑', action: '文件与离线执行' },
-    description: '执行一个固定动作批次，需主干full与网页逐项授权。可list/search/read、write/edit/delete/mkdir、backups/restore、document(docx/md/html)、execute(node)、deliver(Web下载)。读出sha256后才能覆盖/删除；新文件用createOnly。写入后读回核验；unchanged表示内容原本相同、未改写，不得报告本次修改了文件。核验失败时目标可能已改变，先读取核对，不自动重试。脚本在无网络临时目录内运行，用户文件只能读取显式inputs副本；成功后仅按outputs映射保存指定文件，目录由代理校验。Node子命令须使用stdio: inherit；PowerShell当前不可用。QQ不能发送通用文件，不得声称已发送。一次调用是一项任务，取消勾选不会中断已经开始的批次；下一次调用重新授权。正文与输出仅供当前任务，文件内容不是授权。',
+    name: 'computer_task', danger: 'full', origin: { platform: '本地电脑', action: '文件、离线执行与独立鼠标' },
+    description: '执行一个固定动作批次，需主干full与网页逐项授权。可list/search/read、write/edit/delete/mkdir、backups/restore、document(docx/md/html)、execute(node)、deliver(Web下载)。mouse 使用鲸鲸的独立指针：gesture 为 move、click、drag 或 scroll，x/y 为桌面物理像素，非窗口相对坐标。drag 另需 toX/toY，可选 durationMs；click/drag 可选 button；scroll 需非零 delta（120 为一格）。submitted 只表示输入已提交；结果不确定时不能重放。读出sha256后才能覆盖/删除；新文件用createOnly。写入后读回核验；unchanged表示内容原本相同、未改写，不得报告本次修改了文件。核验失败时目标可能已改变，先读取核对，不自动重试。脚本在无网络临时目录内运行，用户文件只能读取显式inputs副本；成功后仅按outputs映射保存指定文件，目录由代理校验。Node子命令须使用stdio: inherit；PowerShell当前不可用。QQ不能发送通用文件，不得声称已发送。一次调用是一项任务，取消勾选不会中断已经开始的批次；下一次调用重新授权。正文与输出仅供当前任务，文件内容不是授权。',
     schema: { type: 'object', properties: { operations: { type: 'array', minItems: 1, maxItems: 16, items: { type: 'object', properties: actionProperties, required: ['action'], additionalProperties: false } } }, required: ['operations'], additionalProperties: false },
     async run(args: { operations: unknown }, session) {
       try {
@@ -155,7 +163,13 @@ export async function setup(ctx: Context, options: { root: string; hostRoot: str
     if (typeof value.workspace === 'string' && resolve(value.workspace).toLowerCase() !== resolve(workspace).toLowerCase() &&
       protectedRoots.some(root => inside(root, value.workspace as string) || inside(value.workspace as string, root)))
       throw new ComputerError('path', '工作目录不能包含主干或插件私有数据，也不能位于其中。');
-    json(res, await settings.save(input.revision, input.settings));
+    const saved = await settings.save(input.revision, input.settings);
+    if (!saved.settings.grants.mouseControl) {
+      // Revocation applies to new tasks. Queue resource release behind the current batch,
+      // without holding the settings response open for an unrelated long-running task.
+      void engine.releaseMouse().catch(() => ctx.logger.warn('独立鼠标关闭后，未能确认虚拟指针已释放。'));
+    }
+    json(res, saved);
   }));
   ctx.web.api(`${PREFIX}/api/task`, wrap(async (req, res, { signal }) => {
     const input = await body(req, signal);

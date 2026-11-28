@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ToolSession } from 'whalelife';
 import { authorizeOrigin, checkGrants, parseOperations, publicError } from '../src/policy.ts';
-import { CAPABILITIES, ComputerError, type Grants } from '../src/types.ts';
+import { CAPABILITIES, ComputerError, type Grants, type MouseOperation } from '../src/types.ts';
 
 const grants = (enabled = false): Grants => Object.fromEntries(CAPABILITIES.map(cap => [cap, enabled])) as Grants;
 const web = (): ToolSession => ({id:'session-fixture',permission:'full',channel:'web',account:'local',origin:{plugin:'core',channel:'web',platform:'控制台'}});
@@ -65,6 +65,65 @@ test('action grants are independent, including execution imports and restoration
   allowed.write = true;
   assert.doesNotThrow(() => checkGrants([{action:'restore',backupId:'backup-fixture',createOnly:true}],allowed));
   assert.throws(() => checkGrants([{action:'delete',path:'file.txt',expectedSha256:'a'.repeat(64)}],allowed),coded('permission'));
+});
+
+test('mouse control requires its own grant and does not acquire file or execution permissions', () => {
+  const operations: MouseOperation[] = [
+    {action:'mouse',gesture:'move',x:10,y:20},
+    {action:'mouse',gesture:'click',x:10,y:20},
+    {action:'mouse',gesture:'drag',x:10,y:20,toX:30,toY:40},
+    {action:'mouse',gesture:'scroll',x:10,y:20,delta:120},
+  ];
+  const otherGrants = grants(true); otherGrants.mouseControl = false;
+  for (const operation of operations) assert.throws(() => checkGrants([operation],otherGrants),coded('permission'));
+  const mouseOnly = grants(); mouseOnly.mouseControl = true;
+  assert.doesNotThrow(() => checkGrants(operations,mouseOnly));
+  for (const operation of parseOperations([
+    {action:'read',path:'file.txt'}, {action:'write',path:'file.txt',text:'new'},
+    {action:'execute',runtime:'node',code:'1'},
+  ])) assert.throws(() => checkGrants([operation],mouseOnly),coded('permission'));
+});
+
+test('mouse parser preserves signed pixel boundaries and each supported gesture', () => {
+  const operations: MouseOperation[] = [
+    {action:'mouse',gesture:'move',x:-32768,y:32767},
+    {action:'mouse',gesture:'click',x:0,y:0},
+    ...(['left','right','middle'] as const).map(button => ({action:'mouse' as const,gesture:'click' as const,x:1,y:-1,button})),
+    {action:'mouse',gesture:'drag',x:0,y:0,toX:-32768,toY:32767},
+    {action:'mouse',gesture:'drag',x:1,y:2,toX:3,toY:4,button:'right',durationMs:50},
+    {action:'mouse',gesture:'drag',x:1,y:2,toX:3,toY:4,button:'middle',durationMs:2000},
+    ...[-1200,-1,1,1200].map(delta => ({action:'mouse' as const,gesture:'scroll' as const,x:0,y:0,delta})),
+  ];
+  assert.deepEqual(parseOperations(operations),operations);
+});
+
+test('mouse parser rejects incomplete, non-integer and out-of-range coordinates', () => {
+  const drag = {action:'mouse',gesture:'drag',x:0,y:0,toX:1,toY:1};
+  for (const key of ['x','y','toX','toY']) {
+    for (const value of [undefined,null,'1',true,0.5,NaN,Infinity,-Infinity,-32769,32768])
+      assert.throws(() => parseOperations([{...drag,[key]:value}]),coded('input'),`${key}=${String(value)}`);
+    const missing: Record<string,unknown> = {...drag}; delete missing[key];
+    assert.throws(() => parseOperations([missing]),coded('input'),`missing ${key}`);
+  }
+  const inherited = Object.assign(Object.create({x:0,y:0}),{action:'mouse',gesture:'move'});
+  assert.throws(() => parseOperations([inherited]),coded('input'));
+});
+
+test('mouse parser rejects conflicting fields, held-button primitives and arbitrary injection', () => {
+  const base = {action:'mouse',gesture:'move',x:0,y:0};
+  const invalid = [
+    ...[undefined,'','down','up','doubleClick','__proto__',null,1].map(gesture => ({...base,gesture})),
+    {...base,button:'left'}, {...base,button:undefined}, {...base,toX:1}, {...base,toY:1}, {...base,delta:120}, {...base,durationMs:50},
+    {...base,gesture:'click',toX:1,toY:1}, {...base,gesture:'click',durationMs:50}, {...base,gesture:'click',delta:120},
+    ...[null,undefined,'primary','',1].map(button => ({...base,gesture:'click',button})),
+    {...base,gesture:'drag',toX:1,toY:1,delta:120},
+    ...[undefined,null,'50',49,2001,50.5,NaN,Infinity].map(durationMs => ({...base,gesture:'drag',toX:1,toY:1,durationMs})),
+    {...base,gesture:'scroll'}, {...base,gesture:'scroll',delta:120,button:'left'},
+    {...base,gesture:'scroll',delta:120,toX:1,toY:1}, {...base,gesture:'scroll',delta:120,durationMs:50},
+    ...[undefined,null,'120',0,-0,-1201,1201,0.5,NaN,Infinity].map(delta => ({...base,gesture:'scroll',delta})),
+    ...['path','code','runtime','sessionId','permission','origin','relative','window','pointerId'].map(key => ({...base,[key]:'injected'})),
+  ];
+  for (const operation of invalid) assert.throws(() => parseOperations([operation]),coded('input'));
 });
 
 test('parser rejects unknown actions, impersonation fields and injected execution options', () => {

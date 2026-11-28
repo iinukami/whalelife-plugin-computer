@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
-export const CAPABILITIES = ['read', 'write', 'delete', 'restore', 'execute', 'installDependencies', 'manageSoftware', 'autonomous'] as const;
+export const CAPABILITIES = ['read', 'write', 'delete', 'restore', 'execute', 'installDependencies', 'manageSoftware', 'autonomous', 'mouseControl'] as const;
 export type Capability = typeof CAPABILITIES[number];
 export type Grants = Record<Capability, boolean>;
 export interface ComputerSettings {
@@ -34,6 +34,12 @@ export interface BackupEntry {
 export interface FileInfo { path: string; kind: 'file' | 'directory'; size: number; modifiedAt: string }
 export interface FileRead { path: string; text: string; sha256: string; totalBytes: number; truncated: boolean; offset: number; nextOffset?: number }
 export interface FileMutation { path: string; bytes?: number; sha256?: string; backupId?: string; verified?: true; outcome: 'created' | 'updated' | 'deleted' | 'restored' | 'unchanged' }
+export type MouseOperation = { action: 'mouse'; x: number; y: number } & (
+  | { gesture: 'move'; toX?: never; toY?: never; button?: never; delta?: never; durationMs?: never }
+  | { gesture: 'click'; button?: 'left' | 'right' | 'middle'; toX?: never; toY?: never; delta?: never; durationMs?: never }
+  | { gesture: 'drag'; toX: number; toY: number; button?: 'left' | 'right' | 'middle'; durationMs?: number; delta?: never }
+  | { gesture: 'scroll'; delta: number; toX?: never; toY?: never; button?: never; durationMs?: never }
+);
 export type FileOperation =
   | { action: 'list'; path?: string; offset?: number; limit?: number }
   | { action: 'search'; path?: string; query: string; content?: boolean; offset?: number; limit?: number }
@@ -46,7 +52,8 @@ export type FileOperation =
   | { action: 'restore'; backupId: string; expectedSha256?: string; createOnly?: boolean }
   | { action: 'document'; path: string; title: string; paragraphs: string[]; format: 'docx' | 'md' | 'html'; expectedSha256?: string; createOnly?: boolean }
   | { action: 'execute'; runtime: 'node' | 'powershell'; code: string; inputs?: { path: string; name: string }[]; outputs?: { name: string; path: string; expectedSha256?: string; createOnly?: boolean }[]; timeoutSeconds?: number }
-  | { action: 'deliver'; path: string };
+  | { action: 'deliver'; path: string }
+  | MouseOperation;
 export type TaskOrigin = { kind: 'web' | 'qq' | 'autonomy'; sessionId: string; sender?: string; account?: string };
 export interface TaskSnapshot { id: string; origin: TaskOrigin; settings: ComputerSettings; startedAt: string }
 export interface TaskResult { id: string; state: 'completed' | 'failed' | 'cancelled'; steps: { action: string; ok: boolean; result?: unknown; error?: string }[] }

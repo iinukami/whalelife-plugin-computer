@@ -17,7 +17,7 @@ const sdk = process.env.WHALELIFE_SDK;
 const source = fileURLToPath(new URL('../', import.meta.url));
 const enabled = {skip:!sdk ? 'WHALELIFE_SDK is unset: real host compatibility was not tested.' : process.platform !== 'win32' ? 'The computer plugin supports Windows only.' : false,timeout:20000};
 
-async function fixture(t: TestContext, options: { corruptFinalWrite?: boolean } = {}) {
+async function fixture(t: TestContext, options: { corruptFinalWrite?: boolean; virtualMouse?: boolean } = {}) {
   let app: any;
   const cleanups: (() => unknown | Promise<unknown>)[] = [];
   // One ordered owner cleanup: close the isolated host/children before removing
@@ -45,6 +45,23 @@ async function fixture(t: TestContext, options: { corruptFinalWrite?: boolean } 
   const install = join(root,'plugins','computer'); await mkdir(install,{recursive:true});
   await cp(join(source,'src'),join(install,'src'),{recursive:true});
   await Promise.all(['index.ts','plugin.yaml'].map(name => cp(join(source,name),join(install,name))));
+  const mouseLog = join(root,'synthetic-mouse-events.txt');
+  if (options.virtualMouse) {
+    // Exercise the real host child, permissions, routes and plugin lifecycle with
+    // an isolated seat. No input can reach a desktop device from this fixture.
+    await writeFile(join(install,'index.ts'), `import { setup } from './src/index.ts';
+import { appendFile } from 'node:fs/promises';
+const record = event => appendFile(${JSON.stringify(mouseLog)}, event + '\\n');
+const backend = {async begin() {
+  await record('open');
+  return {closed:false, validatePoint() {}, move: (x,y) => record('move '+x+','+y),
+    button: (name,down) => record(name+' '+down), wheel: delta => record('wheel '+delta),
+    dispose: () => record('dispose')};
+}};
+export function apply(ctx) {
+  return setup(ctx,{root:${JSON.stringify(install)},hostRoot:process.cwd(),mouseBackend:backend});
+}`);
+  }
   const interference = options.corruptFinalWrite ? 'synthetic post-commit interference ' + randomUUID() : undefined;
   if (interference) {
     // Only this owned fixture entrypoint is instrumented. All production modules
@@ -91,8 +108,27 @@ ${entry}`);
     const saved = await request('/plugins/computer/api/settings',{revision:state.revision,settings:state.settings});
     assert.equal(saved.status,200); return saved.json();
   };
-  return {root,app,install,url,request,current,session,marker,observed,authorizeFiles,record,interference};
+  return {root,app,install,url,request,current,session,marker,observed,authorizeFiles,record,interference,mouseLog};
 }
+
+test('real host dispatches an authorised mouse gesture and releases its seat on plugin stop',enabled,async t => {
+  const f = await fixture(t,{virtualMouse:true});
+  const state = await (await f.request('/plugins/computer/api/state')).json() as any;
+  assert.equal(state.settings.grants.mouseControl,false);
+  state.settings.grants.mouseControl = true;
+  assert.equal((await f.request('/plugins/computer/api/settings',{revision:state.revision,settings:state.settings})).status,200);
+  await assert.rejects(stat(f.mouseLog),{code:'ENOENT'});
+  const result = await f.app.tools.call('computer_task',{operations:[
+    {action:'mouse',gesture:'click',button:'right',x:-5,y:18},
+  ]},f.session);
+  assert.equal(result.result.state,'completed');
+  assert.deepEqual(result.result.steps[0].result,{status:'submitted',gesture:'click'});
+  assert.deepEqual(f.app.tools.stored(result).result.steps,[{action:'mouse',ok:true}]);
+  const web = await f.request('/plugins/computer/api/task',{operations:[{action:'mouse',gesture:'scroll',x:10,y:12,delta:120}]});
+  assert.equal((await web.json() as any).state,'completed');
+  await f.app.runtime.action('computer','stop');
+  assert.equal(await readFile(f.mouseLog,'utf8'),'open\nmove -5,18\nright true\nright false\nmove 10,12\nwheel 120\ndispose\n');
+});
 
 test('real host loads the manifest and transient tool; full still needs plugin grants and ask/off do not execute',enabled,async t => {
   const f = await fixture(t);
@@ -102,6 +138,10 @@ test('real host loads the manifest and transient tool; full still needs plugin g
   const ungranted = await f.app.tools.call('computer_task',args,f.session);
   assert.equal(ungranted.ok,true); assert.equal(ungranted.result.state,'rejected'); assert.equal(ungranted.result.error.code,'permission');
   await f.authorizeFiles();
+  const mouseArgs = {operations:[{action:'mouse',gesture:'click',x:100,y:100}]};
+  const mouseDenied = await f.app.tools.call('computer_task',mouseArgs,f.session);
+  assert.equal(mouseDenied.result.state,'rejected'); assert.equal(mouseDenied.result.error.code,'permission');
+  assert.equal((await f.request('/plugins/computer/api/task',mouseArgs)).status,403);
   for (const permission of ['ask','off']) {
     const denied = await f.app.tools.call('computer_task',args,{...f.session,permission});
     assert.equal(denied.ok,false); assert.ok(!JSON.stringify(denied).includes(f.marker));

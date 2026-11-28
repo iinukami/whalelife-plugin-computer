@@ -5,13 +5,62 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { defaults, SettingsStore, validateSettings } from '../src/settings.ts';
+import { CAPABILITIES, ComputerError } from '../src/types.ts';
 
 test('settings deny every capability by default and reject unsafe paths or unknown grants', () => {
   const value = defaults('D:\\synthetic\\workspace');
   assert.ok(Object.values(value.grants).every(v => v === false));
+  assert.equal(value.grants.mouseControl,false);
   for (const workspace of ['\\\\server\\share', 'D:\\', 'D:\\test\\..\\private', 'D:\\file:stream', 'relative', 'D:\\trailing.', 'D:\\aux', 'D:\\safe\\COM1'])
     assert.throws(() => validateSettings({ ...value, workspace }));
   assert.throws(() => validateSettings({ ...value, grants: { ...value.grants, unrestricted: true } }));
+});
+
+test('persisted legacy settings only gain a disabled mouse grant and retain their revision and choices', async () => {
+  const value = defaults('D:\\synthetic\\workspace');
+  value.grants.read = true; value.grants.write = true; value.grants.execute = true;
+  value.scope = 'all'; value.backupKeepDays = 91; value.taskTimeoutSeconds = 45;
+  const {mouseControl: _mouseControl,...legacyGrants} = value.grants;
+  const legacy = {...value,grants:legacyGrants};
+  const stored = {revision:27,settings:legacy}, original = structuredClone(stored);
+  const writes: unknown[] = [];
+  const store = await SettingsStore.load('D:\\other\\default',stored,async row => { writes.push(row); });
+  assert.deepEqual(store.snapshot(),{revision:27,settings:{...value,grants:{...legacyGrants,mouseControl:false}}});
+  assert.deepEqual(stored,original);
+  assert.equal(writes.length,0,'loading must not overwrite a stored configuration');
+  assert.throws(() => validateSettings(legacy),ComputerError);
+  await assert.rejects(store.save(27,legacy),ComputerError);
+  const next = store.snapshot(); next.settings.grants.mouseControl = true;
+  await store.save(next.revision,next.settings);
+  assert.equal(store.snapshot().settings.grants.mouseControl,true);
+  assert.equal(store.snapshot().revision,28);
+  assert.deepEqual(writes,[store.snapshot()]);
+});
+
+test('legacy migration never repairs missing old grants or corrupt settings and retains an explicit mouse choice', async () => {
+  const value = defaults('D:\\synthetic\\workspace');
+  const {mouseControl: _mouseControl,...legacyGrants} = value.grants;
+  const legacy = {...value,grants:legacyGrants};
+  let writes = 0;
+  const persist = async () => { writes++; };
+  for (const key of CAPABILITIES.filter(key => key !== 'mouseControl')) {
+    const missing: Record<string,unknown> = {...legacyGrants}; delete missing[key];
+    await assert.rejects(SettingsStore.load('D:\\default\\workspace',{revision:1,settings:{...legacy,grants:missing}},persist),ComputerError);
+    await assert.rejects(SettingsStore.load('D:\\default\\workspace',{revision:1,settings:{...legacy,grants:{...legacyGrants,[key]:'true'}}},persist),ComputerError);
+  }
+  for (const settings of [
+    {...legacy,workspace:'relative'}, {...legacy,scope:'everywhere'}, {...legacy,version:2},
+    {...legacy,backupKeepDays:0}, {...legacy,taskTimeoutSeconds:undefined}, {...legacy,extra:true},
+    {...legacy,grants:null}, {...legacy,grants:{...legacyGrants,unknown:true}},
+    ...[undefined,null,'false',0].map(mouseControl => ({...legacy,grants:{...legacyGrants,mouseControl}})),
+  ]) await assert.rejects(SettingsStore.load('D:\\default\\workspace',{revision:1,settings},persist),ComputerError);
+  await assert.rejects(SettingsStore.load('D:\\default\\workspace',{revision:-1,settings:legacy},persist),ComputerError);
+  for (const mouseControl of [false,true]) {
+    const settings = {...value,grants:{...value.grants,mouseControl}};
+    const store = await SettingsStore.load('D:\\default\\workspace',{revision:3,settings},persist);
+    assert.deepEqual(store.snapshot(),{revision:3,settings});
+  }
+  assert.equal(writes,0);
 });
 
 test('settings conflicts and persistence failure do not silently change authorization', async () => {

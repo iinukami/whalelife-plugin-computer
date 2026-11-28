@@ -12,10 +12,12 @@ import { ComputerError } from './types.ts';
 import type { ComputerSettings, FileOperation, FileScope, TaskOrigin, TaskResult, TaskSnapshot } from './types.ts';
 import type { ExecuteRequest, ExecuteResult } from './executor.ts';
 import { makeDocument } from './documents.ts';
+import type { IndependentMouse } from './mouse.ts';
 
 export interface Executor { execute(request: ExecuteRequest): Promise<ExecuteResult> }
 export interface EngineOptions {
   settings: SettingsStore; files: FileStore; executor: Executor;
+  mouse?: IndependentMouse;
   scratchRoot: string; trustedWorkspace: string; protectedRoots: string[];
   signal?: AbortSignal;
   download: (path: string, scope: FileScope, sessionId: string) => Promise<unknown>;
@@ -26,6 +28,14 @@ export class ComputerEngine {
   private options: EngineOptions;
   constructor(options: EngineOptions) { this.options = options; }
   tasks() { return structuredClone(this.#tasks); }
+  releaseMouse(afterStop = false): Promise<void> {
+    const cleanup = this.#tail.then(async () => {
+      if (afterStop || !this.options.settings.snapshot().settings.grants.mouseControl)
+        await this.options.mouse?.close();
+    });
+    this.#tail = cleanup.catch(() => undefined);
+    return cleanup;
+  }
   scope(settings: ComputerSettings): FileScope {
     return { workspace: settings.workspace, scope: settings.scope, maxFileBytes: settings.maxFileBytes,
       trustedWorkspace: this.options.trustedWorkspace, protectedRoots: this.options.protectedRoots };
@@ -75,6 +85,9 @@ export class ComputerEngine {
     const { files } = this.options, settings = task.settings, scope = this.scope(settings);
     const backupPolicy = { keepDays: settings.backupKeepDays, maxBytes: settings.backupMaxBytes };
     switch (op.action) {
+      case 'mouse':
+        if (!this.options.mouse) throw new ComputerError('unavailable', '独立鼠标后端不可用。');
+        return this.options.mouse.perform(op, signal);
       case 'list': return files.list(scope, op.path ?? '', op.offset, op.limit, signal);
       case 'search': return files.search(scope, op.path ?? '', op.query, { content: op.content, offset: op.offset, limit: op.limit, signal });
       case 'read': return files.read(scope, op.path, op.offset, op.limit, signal);

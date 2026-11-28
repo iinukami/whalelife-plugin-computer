@@ -11,13 +11,14 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Context, PluginHandler, ToolSession } from 'whalelife';
 import { setup } from '../src/index.ts';
+import type { MouseBackend } from '../src/mouse.ts';
 import type { ExecuteRequest, ExecuteResult } from '../src/executor.ts';
 import { temporaryDirectory } from './temporary-directory.ts';
 
 type RecordedTool = { name: string; danger?: string; run(args: unknown, session: ToolSession): Promise<any> };
 type FakeExecutor = { probe(): Promise<{ available: boolean; runtimes: string[]; reason?: string }>; execute(request: ExecuteRequest): Promise<ExecuteResult> };
 const prefix = '/plugins/computer';
-async function fixture(t: TestContext, provided?: FakeExecutor) {
+async function fixture(t: TestContext, provided?: FakeExecutor, mouseBackend?: MouseBackend) {
   let server: Server | undefined;
   const controller = new AbortController(), disposals: (() => unknown)[] = [];
   t.after(async () => {
@@ -55,7 +56,7 @@ async function fixture(t: TestContext, provided?: FakeExecutor) {
     },
     effect(start: () => (() => unknown)) { const dispose = start(); disposals.push(dispose); return dispose; },
   } as unknown as Context;
-  await setup(ctx, { root, hostRoot, executor });
+  await setup(ctx, { root, hostRoot, executor, mouseBackend });
   // The production host authenticates before invoking these registered handlers. This
   // fixture is an isolated loopback transport to test the plugin's own HTTP contract.
   server = createServer(async (req, res) => {
@@ -106,6 +107,44 @@ test('fresh installation has no grants and denies file work until settings are e
   assert.equal(await readFile(join(f.root, 'data', 'workspace', 'allowed.txt'), 'utf8'), 'fixture private body');
   assert.ok(!JSON.stringify(accepted.receipt).includes('fixture private body'));
   assert.ok(!JSON.stringify(f.saves).includes('fixture private body'));
+});
+
+test('Web and tool share the granted independent mouse and release it after the authorised batch', async t => {
+  const events: string[] = [];
+  let entered!: () => void, resume!: () => void;
+  const down = new Promise<void>(resolve => { entered = resolve; });
+  const release = new Promise<void>(resolve => { resume = resolve; });
+  const f = await fixture(t, undefined, { async begin() {
+    events.push('open');
+    return { closed: false,
+      validatePoint() {},
+      async move(x,y) { events.push('move '+x+','+y); },
+      async wheel(delta) { events.push('wheel '+delta); },
+      async button(button,pressed) {
+        events.push(button+' '+pressed);
+        if (pressed) { entered(); await release; }
+      },
+      async dispose() { events.push('close'); },
+    };
+  } });
+  const move = { action:'mouse',gesture:'move',x:-10,y:42 };
+  await f.saveGrants({write:true,execute:true});
+  assert.equal((await f.run([move])).content.error.code,'permission');
+  assert.equal((await f.post(prefix+'/api/task',{operations:[move]})).status,403);
+  await f.saveGrants({mouseControl:true});
+  await f.state(); assert.deepEqual(events,[]);
+  const response = await f.run([move]);
+  assert.deepEqual(response.content.steps[0].result,{status:'submitted',gesture:'move'});
+  assert.deepEqual(response.receipt.steps,[{action:'mouse',ok:true}]);
+  const pending = f.post(prefix+'/api/task',{operations:[{...move,gesture:'click',button:'right'},{...move,gesture:'scroll',delta:-120}]});
+  try {
+    await Promise.race([down,pending.then(() => { throw new Error('Expected mouse down'); })]);
+    await f.saveGrants({mouseControl:false});
+    assert.deepEqual(events,['open','move -10,42','move -10,42','right true']);
+  } finally { resume(); }
+  assert.equal((await (await pending).json() as any).state,'completed');
+  assert.equal((await f.run([move])).content.error.code,'permission');
+  assert.deepEqual(events,['open','move -10,42','move -10,42','right true','right false','move -10,42','wheel -120','close']);
 });
 
 test('the Web task endpoint uses the asynchronous current session and the same capability checks', async t => {

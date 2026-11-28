@@ -1,4 +1,4 @@
-# Computer 插件公开契约 v0.1.0
+# Computer 插件公开契约 v0.2.0
 
 插件 ID 为 `computer`，manifest API 版本为 `1.0.0`。当前不发布扩展服务，也没有主干或 QQ 的强依赖。所有业务动作通过一个临时模型工具或经过宿主认证的 Web API 进入同一任务引擎。
 
@@ -19,7 +19,16 @@
 | `restore` | `backupId`, `expectedSha256?`, `createOnly?` | restore + write |
 | `document` | `path`, `format`, `title`, `paragraphs`, `expectedSha256?`, `createOnly?` | write |
 | `execute` | `runtime: "node"`, `code`, `inputs?`, `outputs?`, `timeoutSeconds?` | execute；有输入另需 read，有导出另需 write |
+| `mouse` | `gesture`, `x`, `y`，其余字段按手势选取 | mouseControl |
 | `deliver` | `path` | read |
+
+鼠标坐标以 Windows 虚拟桌面的物理像素表示，可为负值；字段均为整数，坐标范围 −32768 至 32767。移动与单击定位于 `x/y`。单击和拖动接受 `button`（默认 `left`，也可选 `right` 或 `middle`）。拖动另需 `toX/toY`，`durationMs` 可设为 50–2000，默认 300。滚动另需 `delta`，范围 −1200 至 1200 且非零，正数向上。各手势只接受对应的字段。
+
+```json
+{"operations":[{"action":"mouse","gesture":"drag","x":90,"y":240,"toX":200,"toY":240,"button":"left","durationMs":350}]}
+```
+
+成功步骤的 `result` 为 `{"status":"submitted","gesture":"drag"}`（gesture 对应请求）。每个动作只寻址插件通过本地 MouseMux 分配的虚拟指针；任务参数不接受设备编号、任意协议报文或服务地址。取消、超时或断线时不重放手势，执行器尽力向同一设备松键并收尾。若无法确认松键或释放，步骤返回不确定状态提示。文件范围选项只约束文件代理；鼠标权限会作用于当前桌面的兼容窗口。
 
 相对路径基于已授权工作目录。全部文件范围允许普通本地绝对路径，仍排除受保护目录。文本为 UTF-8；`read.offset` 与 `nextOffset` 是 UTF-16 字符位置，分页不拆分代理对。`read.truncated` 表示本页不是整个文件，不等于还有下一页；是否有下一页取决于 `nextOffset`。目录列表默认 50 条，最多 200 条；读取正文默认请求 16,000 个字符，`limit` 最多 65,536。起止位置为保护代理对可能稍作扩展，返回单元数可略超 `limit`。
 
@@ -85,4 +94,4 @@ QQ 通用文件发送仍缺公开方法、文件输入约定和实际发送回�
 
 跨多次工具调用保留同一任务授权需要宿主提供不可由模型伪造的执行身份及生命周期。当前只支持固定批次。
 
-网上冲浪插件的搜索、阅读和图片接口不等于通用文件下载，更不为其他子进程提供网络隔离。本版执行代理自行强制断网，联网协作与桌面控制留待后续版本。
+网上冲浪插件的搜索、阅读和图片接口不等于通用文件下载，更不为其他子进程提供网络隔离。本版执行代理自行强制断网，联网协作留待后续版本。视觉感知由视觉插件提供，独立鼠标仅消费调用方给定的坐标和手势。

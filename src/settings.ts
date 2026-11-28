@@ -46,6 +46,14 @@ export function validateSettings(value: unknown): ComputerSettings {
     taskTimeoutSeconds: integer(input.taskTimeoutSeconds, 1, 300, '任务超时秒数'),
   };
 }
+function storedSettings(value: unknown): ComputerSettings {
+  const input = object(value), grants = object(input.grants);
+  // Only the newly introduced grant is optional in persisted pre-mouse settings.
+  // Keep every old field strict, and never turn an absent grant into consent.
+  return validateSettings(Object.hasOwn(grants, 'mouseControl') ? input : {
+    ...input, grants: { ...grants, mouseControl: false },
+  });
+}
 export class SettingsStore {
   #revision = 0;
   #value: ComputerSettings;
@@ -58,7 +66,7 @@ export class SettingsStore {
   static async load(workspace: string, stored: unknown, persist: (value: { revision: number; settings: ComputerSettings }) => Promise<void>) {
     const empty = stored == null || (typeof stored === 'object' && !Array.isArray(stored) && Object.keys(stored).length === 0);
     const row = empty ? undefined : object(stored);
-    const store = new SettingsStore(row ? validateSettings(row.settings) : defaults(workspace), persist);
+    const store = new SettingsStore(row ? storedSettings(row.settings) : defaults(workspace), persist);
     if (row) store.#revision = integer(row.revision, 0, Number.MAX_SAFE_INTEGER - 1, '设置版本');
     return store;
   }
