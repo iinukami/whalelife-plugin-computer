@@ -1,4 +1,4 @@
-# Computer 插件公开契约 v0.3.0
+# Computer 插件公开契约 v0.4.0
 
 插件 ID 为 `computer`，manifest API 版本为 `1.0.0`。当前不发布扩展服务，也没有主干或 QQ 的强依赖。所有业务动作通过一个临时模型工具或经过宿主认证的 Web API 进入同一任务引擎。
 
@@ -20,6 +20,8 @@
 | `document` | `path`, `format`, `title`, `paragraphs`, `expectedSha256?`, `createOnly?` | write |
 | `execute` | `runtime: "node"`, `code`, `inputs?`, `outputs?`, `timeoutSeconds?` | execute；有输入另需 read，有导出另需 write |
 | `mouse` | `gesture`, `x`, `y`，其余字段按手势选取 | mouseControl |
+| `browserTouchStatus` | 无。返回 `{ window: null }` 或含 `sessionId, width, height` 的 window | browserTouch |
+| `browserTouch` | `sessionId, x, y, toX, toY, durationMs?` | browserTouch |
 | `deliver` | `path` | read |
 
 鼠标坐标以 Windows 虚拟桌面的物理像素表示，可为负值；字段均为整数，坐标范围 −32768 至 32767。移动与单击定位于 `x/y`。单击和拖动接受 `button`（默认 `left`，也可选 `right` 或 `middle`）。拖动另需 `toX/toY`，`durationMs` 可设为 50–2000，默认 300。滚动另需 `delta`，范围 −1200 至 1200 且非零，正数向上。各手势只接受对应的字段。
@@ -74,6 +76,8 @@
 
 ## Web
 
+浏览器触点在主人从网页打开的专用 Chrome 窗口内有效。以顶层页面视口左上角为原点，坐标单位为 CSS 像素，可带小数，起终点必须处于当前视口且不同。时长为 100–5000 毫秒，默认 450 毫秒。模型先查询 `browserTouchStatus`，再携带返回的窗口编号；开窗、换目标由主人操作。该编号用于防止过期动作投到新窗口，每个任务仍需通过来源和能力核验。提交回执 `status: "submitted"` 表示浏览器接受手势，实际游戏效果取决于页面。发生中断时，应先核对棋盘。撤权后已开始批次可以完成，后续调用重新核验。
+
 所有路由由 `ctx.web` 注册，继承宿主认证及 HTTP 桥接。不要将它们脱离宿主开放成无认证服务。
 
 | 路由 | 用途 |
@@ -82,6 +86,9 @@
 | `GET /plugins/computer/api/state` | `{ revision, settings, availability, tasks, limitations }` |
 | `POST /plugins/computer/api/settings` | `{ revision, settings }`，保存完整设置；并发冲突拒绝 |
 | `POST /plugins/computer/api/task` | `{ operations }`，返回任务结果 |
+| `GET /plugins/computer/api/browser-touch` | 查询专窗，响应 `{ window }` |
+| `POST /plugins/computer/api/browser-touch/open` | `{ url }`，为主人指定的 HTTP(S) 网页打开专窗，响应 `{ window }` |
+| `POST /plugins/computer/api/browser-touch/close` | `{ sessionId }`，关闭对应专窗，响应 `{ window: null }` |
 | `GET /plugins/computer/download?token=...` | 当前会话及文件版本绑定的下载 |
 
 POST 只接受 `application/json`，正文上限 1 MiB。错误返回 `{ error: { code, message } }`。状态接口的执行探测 `check: "files-only"` 仅验证代理和运行时文件存在，不是一次实际启动验收。两项安装能力返回 `available: false`。任务列表为内存中最近 100 项最小状态，重启不会恢复或重放任务。

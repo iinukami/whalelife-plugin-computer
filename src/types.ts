@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
-export const CAPABILITIES = ['read', 'write', 'delete', 'restore', 'execute', 'installDependencies', 'manageSoftware', 'autonomous', 'mouseControl'] as const;
+export const CAPABILITIES = ['read', 'write', 'delete', 'restore', 'execute', 'installDependencies', 'manageSoftware', 'autonomous', 'mouseControl', 'browserTouch'] as const;
 export type Capability = typeof CAPABILITIES[number];
 export type Grants = Record<Capability, boolean>;
 export interface ComputerSettings {
@@ -53,6 +53,8 @@ export type FileOperation =
   | { action: 'document'; path: string; title: string; paragraphs: string[]; format: 'docx' | 'md' | 'html'; expectedSha256?: string; createOnly?: boolean }
   | { action: 'execute'; runtime: 'node' | 'powershell'; code: string; inputs?: { path: string; name: string }[]; outputs?: { name: string; path: string; expectedSha256?: string; createOnly?: boolean }[]; timeoutSeconds?: number }
   | { action: 'deliver'; path: string }
+  | { action: 'browserTouchStatus' }
+  | { action: 'browserTouch'; sessionId: string; x: number; y: number; toX: number; toY: number; durationMs?: number }
   | MouseOperation;
 export type TaskOrigin = { kind: 'web' | 'qq' | 'autonomy'; sessionId: string; sender?: string; account?: string };
 export interface TaskSnapshot { id: string; origin: TaskOrigin; settings: ComputerSettings; startedAt: string }

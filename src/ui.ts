@@ -21,6 +21,7 @@ export function renderPage(): string {
 <button type="button" data-tab="documents" role="tab" aria-selected="false" aria-controls="panel-documents">生成文档</button>
 <button type="button" data-tab="execute" role="tab" aria-selected="false" aria-controls="panel-execute">离线执行</button>
 <button type="button" data-tab="mouse" role="tab" aria-selected="false" aria-controls="panel-mouse">虚拟鼠标</button>
+<button type="button" data-tab="touch" role="tab" aria-selected="false" aria-controls="panel-touch">浏览器协作</button>
 <button type="button" data-tab="backups" role="tab" aria-selected="false" aria-controls="panel-backups">恢复文件</button>
 <button type="button" data-tab="settings" role="tab" aria-selected="false" aria-controls="panel-settings">授权与设置</button>
 <button type="button" data-tab="tasks" role="tab" aria-selected="false" aria-controls="panel-tasks">最近任务</button>
@@ -33,6 +34,10 @@ export function renderPage(): string {
 <form id="mkdir-form" class="spaced"><label for="mkdir-path">新建文件夹</label><div class="row"><input id="mkdir-path" class="grow" required placeholder="例如 reports"><button data-requires="write" disabled>创建文件夹</button></div></form><div id="files-result" class="result" aria-live="polite"></div></section>
 <section id="panel-documents" class="panel" role="tabpanel" hidden><h2>生成文档</h2><p class="muted">填写标题和正文，生成的文件保留在指定目录；完成后可获取下载。</p><form id="document-form"><div class="grid"><div><label for="document-format">格式</label><select id="document-format"><option value="docx">Word 文档（.docx）</option><option value="md">Markdown（.md）</option><option value="html">网页文档（.html）</option></select></div><div><label for="document-path">保存路径</label><input id="document-path" required placeholder="例如 reports/说明.docx"></div></div><label for="document-title">文档标题</label><input id="document-title" required maxlength="1000"><label for="document-body">正文段落</label><textarea id="document-body" rows="12" placeholder="用空行分隔段落"></textarea><p class="muted">此入口只创建新文件，已有同名文件会保留。需要修改时请先读取文件。</p><button class="primary" data-requires="write" disabled>生成文档</button></form><div id="documents-result" class="result" aria-live="polite"></div></section>
 <section id="panel-execute" class="panel" role="tabpanel" hidden><h2>离线执行</h2><p id="execute-availability" class="notice">正在核验本机执行环境…</p><p class="muted">首版支持 Node.js，PowerShell 尚未验收，暂不开放。只使用本机已有工具与本地依赖，代码无法直接联网；输入文件须明确列出，输出只按下面的设置保存。</p><form id="execute-form"><div class="grid"><div><label for="execute-runtime">运行方式</label><select id="execute-runtime"><option value="node">Node.js（首版支持）</option><option value="powershell" disabled>PowerShell（未验收，暂不可用）</option></select></div><div><label for="execute-timeout">本次超时（秒）</label><input id="execute-timeout" type="number" min="1" step="1" value="60" required></div></div><label for="execute-code">代码</label><textarea id="execute-code" class="code" rows="12" spellcheck="false" required></textarea><label for="execute-inputs">输入文件（可选，每行一项）</label><textarea id="execute-inputs" class="code compact" placeholder="原文件路径 => 运行环境中的相对文件名"></textarea><label for="execute-output">保存一个输出文件（可选）</label><input id="execute-output" class="code" placeholder="运行环境中的相对文件名 => 目标路径"><p class="muted">输出保存为新文件；不会覆盖已有同名文件。代码运行成功与文件保存成功分别显示。</p><button class="primary" data-requires="execute" disabled>开始执行</button></form><div id="execute-result" class="result" aria-live="polite"></div></section>
+<section id="panel-touch" class="panel" role="tabpanel" hidden><h2>浏览器协作</h2>
+<p>打开支持同时拖动的游戏网页。你用自己的鼠标，鲸鲸用独立触点。专窗使用临时 Chrome 配置。</p>
+<form id="touch-open-form"><label for="touch-url">游戏网页地址</label><input type="url" id="touch-url" required maxlength="4096" placeholder="https://…"><div class="actions"><button id="touch-open" class="primary" data-requires="browserTouch" disabled>打开协作窗口</button><button id="touch-close" type="button" data-requires="browserTouch" disabled>关闭协作窗口</button><button id="touch-refresh" type="button" data-requires="browserTouch" disabled>刷新状态</button></div></form>
+<p id="touch-state" role="status" aria-live="polite">请先在「授权与设置」中勾选浏览器独立触点。</p></section>
 <section id="panel-mouse" class="panel" role="tabpanel" hidden><h2>鲸鲸的虚拟鼠标</h2>
 <p class="muted">在“授权与设置”勾选“控制鲸鲸的虚拟鼠标”并保存。鲸鲸使用插件自带的 Windows 指针，可以跨窗口移动。点击、拖动和滚动由指针下方的应用处理。</p>
 <p class="muted">每次提交一个完整手势。坐标使用整个桌面的绝对像素，不是网页内坐标；左侧或上方显示器可使用负数。请先确认目标位置，提交后自行核对目标响应。不会自动重试。</p>
@@ -50,6 +55,7 @@ export function renderPage(): string {
 <div class="grant"><label class="check"><input id="grant-restore" type="checkbox">恢复文件</label><small>查看本插件副本并恢复对应版本。</small></div>
 <div class="grant"><label class="check"><input id="grant-execute" type="checkbox">执行命令与脚本</label><small id="grant-execute-note">仅在离线隔离环境可用时开放执行。</small></div>
 <div class="grant"><label class="check"><input id="grant-mouseControl" type="checkbox">控制鲸鲸的虚拟鼠标</label><small>默认关闭。允许鲸鲸在当前桌面的可见窗口移动、单击、拖动和滚动。窗口可能随操作获得焦点。</small></div>
+<div class="grant"><label class="check"><input id="grant-browserTouch" type="checkbox">使用浏览器独立触点</label><small>允许鲸鲸在你从「浏览器协作」打开的专窗内拖动。关闭授权后，当前任务做完即关闭专窗。</small></div>
 <div class="grant"><label class="check"><input id="grant-installDependencies" type="checkbox">安装任务依赖</label><small id="grant-installDependencies-note">仅限任务专用环境；当前功能尚未开放。</small></div>
 <div class="grant"><label class="check"><input id="grant-manageSoftware" type="checkbox">管理系统软件</label><small id="grant-manageSoftware-note">安装、升级与卸载系统软件；当前功能尚未开放。</small></div>
 <div class="grant"><label class="check"><input id="grant-autonomous" type="checkbox">允许自主调用</label><small>允许自主性插件发起任务，仍须满足其他能力与目录授权。</small></div></div>
@@ -60,16 +66,18 @@ export function renderPage(): string {
 'use strict';
 (() => {
   const BASE = '/plugins/computer';
-  const capabilities = ['read', 'write', 'delete', 'restore', 'execute', 'mouseControl', 'installDependencies', 'manageSoftware', 'autonomous'];
-  const actionNames = {list:'浏览目录',search:'搜索文件',read:'读取文件',write:'保存文件',edit:'编辑文件',delete:'删除文件',mkdir:'创建文件夹',backups:'查看副本',restore:'恢复文件',document:'生成文档',execute:'执行代码',deliver:'提供下载',mouse:'虚拟鼠标'};
+  const capabilities = ['read', 'write', 'delete', 'restore', 'execute', 'mouseControl', 'browserTouch', 'installDependencies', 'manageSoftware', 'autonomous'];
+  const actionNames = {list:'浏览目录',search:'搜索文件',read:'读取文件',write:'保存文件',edit:'编辑文件',delete:'删除文件',mkdir:'创建文件夹',backups:'查看副本',restore:'恢复文件',document:'生成文档',execute:'执行代码',deliver:'提供下载',mouse:'虚拟鼠标',browserTouch:'浏览器触点拖动',browserTouchStatus:'浏览器协作窗口'};
   const stateNames = {completed:'已完成',failed:'失败',cancelled:'已取消',running:'执行中',queued:'等待中'};
   let state = null, busy = false, loaded = null, listing = null, backupOffset, selectedBackup = null;
+  let touchWindow = null;
   const el = id => document.getElementById(id);
   const text = (tag, value, className) => { const item = document.createElement(tag); item.textContent = String(value ?? ''); if (className) item.className = className; return item; };
   const say = (message, error = false) => { el('notice').textContent = message; el('notice').className = error ? 'notice error' : 'notice'; };
   function showTab(name) {
     document.querySelectorAll('[data-tab]').forEach(button => button.setAttribute('aria-selected', String(button.dataset.tab === name)));
     document.querySelectorAll('[role="tabpanel"]').forEach(panel => { panel.hidden = panel.id !== 'panel-' + name; });
+    if (name === 'touch' && !busy && allowed('browserTouch')) void manageTouch('status');
   }
   document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => showTab(button.dataset.tab)));
   function executionReady() {
@@ -86,6 +94,13 @@ export function renderPage(): string {
     document.querySelectorAll('[data-requires]').forEach(button => { button.disabled = busy || !allowed(button.dataset.requires); button.title = allowed(button.dataset.requires) ? '' : '请先在“授权与设置”中开放此能力；执行能力还须满足本机环境要求。'; });
     el('save-settings').disabled = busy || !state;
     mouseFields();
+    const canTouch = !busy && allowed('browserTouch');
+    el('touch-open').disabled = !canTouch || !!touchWindow;
+    el('touch-close').disabled = !canTouch || !touchWindow;
+    if (!allowed('browserTouch')) {
+      touchWindow = null;
+      el('touch-state').textContent = '请先在「授权与设置」中勾选浏览器独立触点。';
+    }
   }
   function need(capability) {
     if (busy) { say('当前操作尚未结束，请稍候。', true); return false; }
@@ -320,6 +335,25 @@ export function renderPage(): string {
       task([{action:'execute',runtime,code:el('execute-code').value,timeoutSeconds,inputs,outputs}],'execute',el('execute-result'));
     } catch (error) { say(errorMessage(error),true); }
   });
+  async function manageTouch(action) {
+    if (!need('browserTouch')) return;
+    busy = true; gates();
+    try {
+      let response;
+      if (action === 'open') response = await api('browser-touch/open',{url:el('touch-url').value.trim()});
+      else if (action === 'close') {
+        if (!touchWindow) return;
+        response = await api('browser-touch/close',{sessionId:touchWindow.sessionId});
+      } else response = await api('browser-touch');
+      touchWindow = response.window;
+      el('touch-state').textContent = touchWindow ? '协作窗口已就绪，视口为 ' + touchWindow.width + ' × ' + touchWindow.height + ' CSS 像素。可以让鲸鲸选点拖动。' : '当前没有协作窗口。';
+    } catch (error) {
+      el('touch-state').textContent = errorMessage(error) + ' 可刷新窗口状态。';
+    } finally { busy = false; gates(); }
+  }
+  el('touch-open-form').addEventListener('submit',event => { event.preventDefault(); return manageTouch('open'); });
+  el('touch-close').addEventListener('click',() => manageTouch('close'));
+  el('touch-refresh').addEventListener('click',() => manageTouch('status'));
   function mouseFields() {
     const gesture = el('mouse-gesture').value, button = gesture === 'click' || gesture === 'drag', drag = gesture === 'drag', scroll = gesture === 'scroll';
     el('mouse-button-field').hidden = !button; el('mouse-drag-fields').hidden = !drag; el('mouse-scroll-field').hidden = !scroll;

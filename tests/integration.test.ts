@@ -12,13 +12,14 @@ import { join } from 'node:path';
 import type { Context, PluginHandler, ToolSession } from 'whalelife';
 import { setup } from '../src/index.ts';
 import type { MouseBackend } from '../src/mouse.ts';
+import type { BrowserTouchBackend } from '../src/browser-touch.ts';
 import type { ExecuteRequest, ExecuteResult } from '../src/executor.ts';
 import { temporaryDirectory } from './temporary-directory.ts';
 
 type RecordedTool = { name: string; danger?: string; run(args: unknown, session: ToolSession): Promise<any> };
 type FakeExecutor = { probe(): Promise<{ available: boolean; runtimes: string[]; reason?: string }>; execute(request: ExecuteRequest): Promise<ExecuteResult> };
 const prefix = '/plugins/computer';
-async function fixture(t: TestContext, provided?: FakeExecutor, mouseBackend?: MouseBackend) {
+async function fixture(t: TestContext, provided?: FakeExecutor, mouseBackend?: MouseBackend, browserTouch?: BrowserTouchBackend) {
   let server: Server | undefined;
   const controller = new AbortController(), disposals: (() => unknown)[] = [];
   t.after(async () => {
@@ -56,7 +57,7 @@ async function fixture(t: TestContext, provided?: FakeExecutor, mouseBackend?: M
     },
     effect(start: () => (() => unknown)) { const dispose = start(); disposals.push(dispose); return dispose; },
   } as unknown as Context;
-  await setup(ctx, { root, hostRoot, executor, mouseBackend });
+  await setup(ctx, { root, hostRoot, executor, mouseBackend, browserTouch });
   // The production host authenticates before invoking these registered handlers. This
   // fixture is an isolated loopback transport to test the plugin's own HTTP contract.
   server = createServer(async (req, res) => {
@@ -161,6 +162,30 @@ test('the Web task endpoint uses the asynchronous current session and the same c
   assert.equal(await (await f.get(result.steps[1].result.url)).text(), 'Web fixture body');
   f.setSession('different-Web-session');
   assert.equal((await f.get(result.steps[1].result.url)).status, 400);
+});
+
+test('revocation lets an active browser drag finish, rejects queued drags, and closes its session before reopening', async t => {
+  const window = {sessionId:'12345678-1234-4321-8123-123456789abc',width:800,height:600};
+  const op = {action:'browserTouch',sessionId:window.sessionId,x:30,y:20,toX:70,toY:90};
+  const events:string[]=[];
+  let entered!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => {entered=resolve;});
+  const wait = new Promise<void>(resolve => {release=resolve;});
+  const f = await fixture(t,undefined,undefined,{
+    async open() {events.push('open');return window;}, async status() {return window;},
+    async perform() {events.push('down');entered();await wait;events.push('up');return {status:'submitted',gesture:'drag',durationMs:450};},
+    async close() {events.push('close');},
+  });
+  await f.saveGrants({browserTouch:true});
+  assert.equal((await f.post(prefix+'/api/browser-touch/open',{url:'https://example.org/game'})).status,200);
+  const active=f.run([op]); await started;
+  const queued=f.run([op]);
+  try { await f.saveGrants({browserTouch:false}); assert.deepEqual(events,['open','down']); } finally {release();}
+  assert.equal((await active).content.state,'completed');
+  assert.equal((await queued).receipt.code,'permission');
+  await f.saveGrants({browserTouch:true});
+  assert.equal((await f.post(prefix+'/api/browser-touch/open',{url:'https://example.org/game'})).status,200);
+  assert.deepEqual(events,['open','down','up','close','open']);
 });
 
 test('settings use revision checks and reject protected workspace selection without mutating it', async t => {

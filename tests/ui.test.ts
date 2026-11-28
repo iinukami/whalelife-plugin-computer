@@ -547,3 +547,24 @@ test('a new mouse submission replaces the previous receipt even if its request f
   assert.doesNotMatch(view.get('mouse-result').textContent,/已提交给后端/);
   assert.equal(view.get('mouse-x').value,'30'); assert.equal(taskRequests(view).length,2);
 });
+test('browser collaboration only uses its independent grant and binds closing to the opened window', async () => {
+  const sessionId='11111111-1111-4111-8111-111111111111';
+  const off=await page({configure:s => {s.settings.grants.mouseControl=true;}});
+  assert.equal(off.get('touch-open').disabled,true);
+  await off.fire('touch-open-form','submit');
+  assert.equal(off.requests.some(req => req.path.includes('/browser-touch')),false);
+  const on=await page({configure:s => {s.settings.grants.browserTouch=true;}, respond:req => {
+    if (req.path.endsWith('/browser-touch/open')) return {data:{window:{sessionId,width:900,height:600}}};
+    if (req.path.endsWith('/browser-touch/close')) return {data:{window:null}};
+  }});
+  assert.equal(on.get('submit-mouse').disabled,true);
+  on.get('touch-url').value='https://example.org/game';
+  await on.fire('touch-open-form','submit');
+  assert.deepEqual(on.requests.at(-1)?.body,{url:'https://example.org/game'});
+  assert.match(on.get('touch-state').textContent,/900 × 600/);
+  assert.equal(on.get('touch-open').disabled,true);
+  await on.fire('touch-close','click');
+  assert.deepEqual(on.requests.at(-1)?.body,{sessionId});
+  assert.equal(on.get('touch-close').disabled,true);
+  assert.equal(on.get('touch-open').disabled,false);
+});

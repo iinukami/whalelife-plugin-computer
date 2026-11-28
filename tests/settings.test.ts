@@ -43,7 +43,7 @@ test('legacy migration never repairs missing old grants or corrupt settings and 
   const legacy = {...value,grants:legacyGrants};
   let writes = 0;
   const persist = async () => { writes++; };
-  for (const key of CAPABILITIES.filter(key => key !== 'mouseControl')) {
+  for (const key of CAPABILITIES.filter(key => key !== 'mouseControl' && key !== 'browserTouch')) {
     const missing: Record<string,unknown> = {...legacyGrants}; delete missing[key];
     await assert.rejects(SettingsStore.load('D:\\default\\workspace',{revision:1,settings:{...legacy,grants:missing}},persist),ComputerError);
     await assert.rejects(SettingsStore.load('D:\\default\\workspace',{revision:1,settings:{...legacy,grants:{...legacyGrants,[key]:'true'}}},persist),ComputerError);
@@ -53,6 +53,7 @@ test('legacy migration never repairs missing old grants or corrupt settings and 
     {...legacy,backupKeepDays:0}, {...legacy,taskTimeoutSeconds:undefined}, {...legacy,extra:true},
     {...legacy,grants:null}, {...legacy,grants:{...legacyGrants,unknown:true}},
     ...[undefined,null,'false',0].map(mouseControl => ({...legacy,grants:{...legacyGrants,mouseControl}})),
+    ...[undefined,null,'false',0].map(browserTouch => ({...legacy,grants:{...legacyGrants,browserTouch}})),
   ]) await assert.rejects(SettingsStore.load('D:\\default\\workspace',{revision:1,settings},persist),ComputerError);
   await assert.rejects(SettingsStore.load('D:\\default\\workspace',{revision:-1,settings:legacy},persist),ComputerError);
   for (const mouseControl of [false,true]) {
@@ -61,6 +62,17 @@ test('legacy migration never repairs missing old grants or corrupt settings and 
     assert.deepEqual(store.snapshot(),{revision:3,settings});
   }
   assert.equal(writes,0);
+});
+
+test('browser touch stays off when upgrading either legacy settings format, including an authorised desktop mouse', async () => {
+  const current = defaults('D:\\fixture\\workspace');
+  const {mouseControl, browserTouch, ...original} = current.grants;
+  for (const grants of [original, {...original,mouseControl:true}]) {
+    const settings = {...current,grants};
+    const restored = await SettingsStore.load(current.workspace,{revision:17,settings},async () => assert.fail('unexpected save'));
+    assert.deepEqual(restored.snapshot(),{revision:17,settings:{...current,grants:{mouseControl,browserTouch:false,...grants}}});
+    assert.throws(() => validateSettings(settings),ComputerError);
+  }
 });
 
 test('settings conflicts and persistence failure do not silently change authorization', async () => {

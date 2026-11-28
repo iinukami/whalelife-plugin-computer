@@ -48,11 +48,9 @@ export function validateSettings(value: unknown): ComputerSettings {
 }
 function storedSettings(value: unknown): ComputerSettings {
   const input = object(value), grants = object(input.grants);
-  // Only the newly introduced grant is optional in persisted pre-mouse settings.
-  // Keep every old field strict, and never turn an absent grant into consent.
-  return validateSettings(Object.hasOwn(grants, 'mouseControl') ? input : {
-    ...input, grants: { ...grants, mouseControl: false },
-  });
+  // Stored configurations predate either pointer capability. Explicit values,
+  // including malformed ones, must still go through full validation.
+  return validateSettings({ ...input, grants: { mouseControl: false, browserTouch: false, ...grants } });
 }
 export class SettingsStore {
   #revision = 0;

@@ -13,11 +13,13 @@ import type { ComputerSettings, FileOperation, FileScope, TaskOrigin, TaskResult
 import type { ExecuteRequest, ExecuteResult } from './executor.ts';
 import { makeDocument } from './documents.ts';
 import type { IndependentMouse } from './mouse.ts';
+import type { BrowserTouchBackend } from './browser-touch.ts';
 
 export interface Executor { execute(request: ExecuteRequest): Promise<ExecuteResult> }
 export interface EngineOptions {
   settings: SettingsStore; files: FileStore; executor: Executor;
   mouse?: IndependentMouse;
+  browserTouch?: BrowserTouchBackend;
   scratchRoot: string; trustedWorkspace: string; protectedRoots: string[];
   signal?: AbortSignal;
   download: (path: string, scope: FileScope, sessionId: string) => Promise<unknown>;
@@ -28,13 +30,34 @@ export class ComputerEngine {
   private options: EngineOptions;
   constructor(options: EngineOptions) { this.options = options; }
   tasks() { return structuredClone(this.#tasks); }
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.#tail.then(operation);
+    this.#tail = result.catch(() => undefined);
+    return result;
+  }
   releaseMouse(afterStop = false): Promise<void> {
-    const cleanup = this.#tail.then(async () => {
+    return this.enqueue(async () => {
       if (afterStop || !this.options.settings.snapshot().settings.grants.mouseControl)
         await this.options.mouse?.close();
     });
-    this.#tail = cleanup.catch(() => undefined);
-    return cleanup;
+  }
+  releaseBrowserTouch() {
+    return this.enqueue(async () => { await this.options.browserTouch?.close(); });
+  }
+  browserWindow(request: { action: 'open'; url: string } | { action: 'close'; sessionId: string } | { action: 'status' }, signal: AbortSignal) {
+    return this.enqueue(async () => {
+      const active = AbortSignal.any([signal, AbortSignal.timeout(20000), ...(this.options.signal ? [this.options.signal] : [])]);
+      active.throwIfAborted();
+      if (!this.options.settings.snapshot().settings.grants.browserTouch) throw new ComputerError('permission','尚未授权浏览器独立触点。');
+      const backend = this.browserBackend();
+      if (request.action === 'open') return backend.open(request.url, active);
+      if (request.action === 'close') { await backend.close(request.sessionId); return null; }
+      return backend.status(active);
+    });
+  }
+  private browserBackend() {
+    if (!this.options.browserTouch) throw new ComputerError('unavailable','浏览器触点后端不可用。');
+    return this.options.browserTouch;
   }
   scope(settings: ComputerSettings): FileScope {
     return { workspace: settings.workspace, scope: settings.scope, maxFileBytes: settings.maxFileBytes,
@@ -42,7 +65,7 @@ export class ComputerEngine {
   }
   run(operations: FileOperation[], authorize: (settings: ComputerSettings) => Promise<TaskOrigin>, signal?: AbortSignal): Promise<TaskResult> {
     // This invocation, including its fixed operation list, is one plugin task. No model-supplied reusable permission token.
-    const started = this.#tail.then(async () => {
+    return this.enqueue(async () => {
       const signals = [this.options.signal, signal].filter((s): s is AbortSignal => !!s);
       const abort = signals.length ? AbortSignal.any(signals) : undefined;
       abort?.throwIfAborted();
@@ -78,13 +101,13 @@ export class ComputerEngine {
       entry.state = result.state;
       return result;
     });
-    this.#tail = started.catch(() => undefined);
-    return started;
   }
   private async perform(op: FileOperation, task: TaskSnapshot, signal: AbortSignal): Promise<unknown> {
     const { files } = this.options, settings = task.settings, scope = this.scope(settings);
     const backupPolicy = { keepDays: settings.backupKeepDays, maxBytes: settings.backupMaxBytes };
     switch (op.action) {
+      case 'browserTouchStatus': return { window: await this.browserBackend().status(signal) };
+      case 'browserTouch': return this.browserBackend().perform(op, signal);
       case 'mouse':
         if (!this.options.mouse) throw new ComputerError('unavailable', '独立鼠标后端不可用。');
         return this.options.mouse.perform(op, signal);

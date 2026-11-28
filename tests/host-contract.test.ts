@@ -17,7 +17,7 @@ const sdk = process.env.WHALELIFE_SDK;
 const source = fileURLToPath(new URL('../', import.meta.url));
 const enabled = {skip:!sdk ? 'WHALELIFE_SDK is unset: real host compatibility was not tested.' : process.platform !== 'win32' ? 'The computer plugin supports Windows only.' : false,timeout:20000};
 
-async function fixture(t: TestContext, options: { corruptFinalWrite?: boolean; virtualMouse?: boolean } = {}) {
+async function fixture(t: TestContext, options: { corruptFinalWrite?: boolean; virtualMouse?: boolean; browserTouch?: boolean } = {}) {
   let app: any;
   const cleanups: (() => unknown | Promise<unknown>)[] = [];
   // One ordered owner cleanup: close the isolated host/children before removing
@@ -61,6 +61,38 @@ const backend = {async begin() {
 export function apply(ctx) {
   return setup(ctx,{root:${JSON.stringify(install)},hostRoot:process.cwd(),mouseBackend:backend});
 }`);
+  }
+  const touchLog = join(root,'synthetic-browser-events.jsonl');
+  if (options.browserTouch) {
+    // Only replace the device in the isolated plugin's entry point. The real
+    // worker, HTTP routes, model tools, grants, queue and shutdown run normally.
+    await writeFile(join(install,'index.ts'), `import { setup } from './src/index.ts';
+import { appendFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+let window = null;
+const record = event => appendFile(${JSON.stringify(touchLog)}, JSON.stringify(event) + '\\n');
+const browserTouch = {
+  async open(url) {
+    if (window) throw Error('Fixture window already open');
+    window = {sessionId:randomUUID(),width:600,height:450};
+    await record({kind:'open',url});
+    return window;
+  },
+  async status(signal) { signal.throwIfAborted(); return window; },
+  async perform(op,signal) {
+    signal.throwIfAborted();
+    if (!window || window.sessionId !== op.sessionId) throw Error('Wrong fixture window');
+    await record({kind:'drag',op});
+    return {status:'submitted',gesture:'drag',durationMs:op.durationMs};
+  },
+  async close(expected) {
+    if (!window) return;
+    if (expected && expected !== window.sessionId) throw Error('Wrong fixture window');
+    await record({kind:'close',sessionId:window.sessionId}); window = null;
+  }
+};
+export function apply(ctx) { return setup(ctx,{root:${JSON.stringify(install)},hostRoot:process.cwd(),browserTouch}); }
+`);
   }
   const interference = options.corruptFinalWrite ? 'synthetic post-commit interference ' + randomUUID() : undefined;
   if (interference) {
@@ -108,8 +140,62 @@ ${entry}`);
     const saved = await request('/plugins/computer/api/settings',{revision:state.revision,settings:state.settings});
     assert.equal(saved.status,200); return saved.json();
   };
-  return {root,app,install,url,request,current,session,marker,observed,authorizeFiles,record,interference,mouseLog};
+  return {root,app,install,url,request,current,session,marker,observed,authorizeFiles,record,interference,mouseLog,touchLog};
 }
+
+test('independent touch grant binds the Web game, supports model status and drag, and releases the window on stop',enabled,async t => {
+  const f = await fixture(t,{browserTouch:true});
+  const route='/plugins/computer/api/browser-touch', url='https://game.example.invalid/boards';
+  const state = await (await f.request('/plugins/computer/api/state')).json() as any;
+  assert.equal(state.settings.grants.browserTouch,false);
+  assert.equal((await fetch(f.url+route)).status,401);
+  const update = async (revision:number,mouse:boolean,touch:boolean) => {
+    const settings={...state.settings,grants:{...state.settings.grants,mouseControl:mouse,browserTouch:touch}};
+    const response=await f.request('/plugins/computer/api/settings',{revision,settings});
+    assert.equal(response.status,200);
+    return (await response.json() as any).revision as number;
+  };
+  const mouseOnly=await update(state.revision,true,false);
+  assert.equal((await f.request(route+'/open',{url})).status,403);
+  assert.equal((await f.request(route)).status,403);
+  const denied=await f.app.tools.call('computer_task',{operations:[{action:'browserTouchStatus'}]},f.session);
+  assert.equal(denied.result.state,'rejected'); assert.equal(denied.result.error.code,'permission');
+  await assert.rejects(stat(f.touchLog),{code:'ENOENT'});
+  await update(mouseOnly,false,true);
+  const ordinary=await f.request('/plugins/computer/api/task',{operations:[{action:'mouse',gesture:'click',x:12,y:13}]});
+  assert.equal(ordinary.status,403);
+  assert.deepEqual(await (await f.request(route)).json(),{window:null});
+  const opened=await f.request(route+'/open',{url});
+  assert.equal(opened.status,200);
+  const {window}=await opened.json() as any;
+  assert.match(window.sessionId,/^[a-f0-9-]{36}$/);
+  assert.equal(window.width,600); assert.equal(window.height,450);
+  assert.deepEqual(await (await f.request(route)).json(),{window});
+  const statusOp={action:'browserTouchStatus'};
+  const drag={action:'browserTouch',sessionId:window.sessionId,x:38,y:72,toX:143,toY:119,durationMs:450};
+  let rounds=0;
+  f.app.llm.chat=async (input:any) => {
+    rounds++;
+    if(rounds===2) assert.ok(JSON.stringify(input.messages).includes(window.sessionId),'The current model must be able to read the assigned window');
+    if(rounds===3) {
+      assert.ok(JSON.stringify(input.messages).includes('submitted'));
+      return {text:'测试触点已提交。',toolCalls:[],usage:{prompt_tokens:20,completion_tokens:3}};
+    }
+    assert.ok(rounds<=2);
+    return {text:'',toolCalls:[{id:'fixture-touch-'+rounds,name:'computer_task',arguments:JSON.stringify({operations:[rounds===1?statusOp:drag]})}],
+      usage:{prompt_tokens:20,completion_tokens:4}};
+  };
+  assert.equal(await f.app.channels.web(f.current,'在测试窗口读取状态，随后提交独立触点拖动。',() => {}),'测试触点已提交。');
+  assert.equal(rounds,3);
+  const receipts=f.observed.filter(e=>e.name==='computer_task' && e.result.state==='completed');
+  assert.deepEqual(receipts.map(e=>e.result.steps),[[{action:'browserTouchStatus',ok:true}],[{action:'browserTouch',ok:true}]]);
+  assert.ok(receipts.every(e=>e.transient && e.session.id===f.current));
+  assert.ok(!JSON.stringify(receipts).includes(window.sessionId),'A persistent receipt must omit transient window identity');
+  await f.app.runtime.action('computer','stop');
+  assert.equal((await f.request(route)).status,404);
+  const events=(await readFile(f.touchLog,'utf8')).trim().split('\n').map(row=>JSON.parse(row));
+  assert.deepEqual(events,[{kind:'open',url},{kind:'drag',op:drag},{kind:'close',sessionId:window.sessionId}]);
+});
 
 test('real host dispatches an authorised mouse gesture and releases its seat on plugin stop',enabled,async t => {
   const f = await fixture(t,{virtualMouse:true});

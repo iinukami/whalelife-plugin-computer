@@ -36,6 +36,7 @@ export function requiredGrants(operation: FileOperation): Capability[] {
     case 'delete': return ['delete'];
     case 'restore': return ['restore', 'write'];
     case 'mouse': return ['mouseControl'];
+    case 'browserTouch': case 'browserTouchStatus': return ['browserTouch'];
     case 'execute': return ['execute', ...(operation.inputs?.length ? ['read' as const] : []), ...(operation.outputs?.length ? ['write' as const] : [])];
   }
 }
@@ -51,7 +52,24 @@ const fields: Record<FileOperation['action'], string[]> = {
   document: ['path', 'title', 'paragraphs', 'format', 'expectedSha256', 'createOnly'],
   execute: ['runtime', 'code', 'inputs', 'outputs', 'timeoutSeconds'], deliver: ['path'],
   mouse: ['gesture', 'x', 'y', 'toX', 'toY', 'button', 'delta', 'durationMs'],
+  browserTouch: ['sessionId', 'x', 'y', 'toX', 'toY', 'durationMs'], browserTouchStatus: [],
 };
+export function browserWindowId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value))
+    throw new ComputerError('input', '请先获取当前浏览器专窗的窗口编号。');
+  return value;
+}
+function validateBrowserTouch(op: Record<string, unknown>) {
+  browserWindowId(op.sessionId);
+  for (const key of ['x', 'y', 'toX', 'toY']) {
+    const value = op[key];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 32767)
+      throw new ComputerError('input', '触点坐标须为游戏页面视口内的非负 CSS 像素。');
+  }
+  if (op.x === op.toX && op.y === op.toY) throw new ComputerError('input', '请选择不同的拖动起点和终点。');
+  if (op.durationMs !== undefined && (!Number.isSafeInteger(op.durationMs) || (op.durationMs as number) < 100 || (op.durationMs as number) > 5000))
+    throw new ComputerError('input', '浏览器拖动时长须为 100–5000 毫秒的整数。');
+}
 const mouseFields = {
   move: ['action', 'gesture', 'x', 'y'],
   click: ['action', 'gesture', 'x', 'y', 'button'],
@@ -93,6 +111,7 @@ export function parseOperations(value: unknown): FileOperation[] {
       Object.keys(op).some(k => k !== 'action' && !fields[op.action as FileOperation['action']].includes(k)))
       throw new ComputerError('input', '未知动作或多余字段。');
     if (op.action === 'mouse') validateMouse(op);
+    if (op.action === 'browserTouch') validateBrowserTouch(op);
     for (const key of ['path', 'query', 'text', 'find', 'replace', 'backupId', 'title', 'code'])
       if (op[key] !== undefined && (typeof op[key] !== 'string' || (op[key] as string).length > (['code', 'text'].includes(key) ? 256000 : 4000)))
         throw new ComputerError('input', `动作字段 ${key} 格式或长度无效。`);

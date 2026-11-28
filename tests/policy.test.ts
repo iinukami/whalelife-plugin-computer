@@ -160,3 +160,12 @@ test('parsed task inputs are detached from caller mutations and internal errors 
   const hidden = 'fixture-private-token'; assert.ok(!publicError(new Error(hidden)).message.includes(hidden));
   assert.deepEqual(publicError(new ComputerError('conflict','文件已变化。')),{code:'conflict',message:'文件已变化。'});
 });
+test('browser touch validates its own window and CSS coordinates and accepts no extra actions', () => {
+  const plain = {action:'browserTouch',sessionId:'00000000-0000-4000-8000-000000000001',x:40.5,y:60,toX:72,toY:99,durationMs:3400};
+  assert.deepEqual(parseOperations([plain]),[plain]);
+  assert.deepEqual(parseOperations([{action:'browserTouchStatus'}]),[{action:'browserTouchStatus'}]);
+  for (const change of [{url:'https://example.org'}, {gesture:'drag'}, {x:-1}, {toX:Infinity}, {y:'15'}, {sessionId:'other'},
+    {toY:60,toX:40.5},{durationMs:99},{durationMs:5001},{durationMs:1.5}])
+    assert.throws(() => parseOperations([{...plain,...change}]));
+  assert.throws(() => parseOperations([{action:'browserTouchStatus',url:'https://example.org'}]));
+});
