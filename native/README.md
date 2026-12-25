@@ -1,6 +1,6 @@
 # Windows execution broker
 
-`SandboxRunner.cs` is the trusted native broker for isolated command execution.
+`SandboxRunner.cs` is the Windows execution broker for both script modes.
 Build it with the installed .NET Framework compiler from the repository root:
 
 ```powershell
@@ -11,7 +11,18 @@ No compiler/runtime download is performed. `SandboxRunner.exe` is a generated
 distribution artifact, not source to commit. Production tasks require a built helper.
 `probe()` checks files only; it does not create a profile or claim every runtime works.
 
-Each execution creates a unique profile owned by that invocation, supplies no
+With no arguments the broker always requires LPAC. Only a saved `local` setting
+selects the explicit `--local-node` launch for the configured Node executable and
+the generated task script. The broker rejects other switches. A failure never
+causes a retry in another mode. The caller checks the mode in the response.
+
+Local Node uses the existing process permissions without an elevation request.
+It inherits selected Windows paths and profile directories, with no AppContainer,
+temporary ACL grants or desktop restrictions. Local scripts may access the
+network and any drive accessible to the process. Direct changes have no automatic
+plugin backup or rollback. Both modes start in an owned temporary working directory.
+
+Each sandbox execution creates a unique profile owned by that invocation, supplies no
 network capability SIDs, and enables Less Privileged AppContainer (LPAC) to exclude grants
 to ALL APPLICATION PACKAGES. It grants only the task snapshot Modify access and
 the separate copied runtime ReadAndExecute access. Windows runtime resources
@@ -24,14 +35,15 @@ capability as HKLM read access; existing resource ACLs still apply. The broker
 checks the child token contains exactly this SID before resuming it. Synthetic
 HKCU private-key and external-file denial tests accompany the network denial tests.
 
-The child starts suspended with a Windows 10+ creation-time JOB_LIST attribute
-that binds it to a Job with no breakaway and KILL_ON_JOB_CLOSE. It is resumed only
-after AppContainer token verification. There is no post-creation assignment fallback.
+In both modes the child starts suspended with a Windows 10+ creation-time JOB_LIST
+attribute that binds it to a Job with no breakaway and KILL_ON_JOB_CLOSE. Sandbox
+launches also require AppContainer token verification before resuming the child.
+There is no post-creation assignment fallback.
 Only its three standard stream handles and a minimal environment are inherited.
 Output is continuously drained with a shared byte budget. Explicit cancellation,
 stdin EOF, timeout, and ordinary completion terminate remaining descendants.
 
-After processes and handles close, the broker removes its task ACL entries,
+After sandbox processes and handles close, the broker removes its task ACL entries,
 calls DeleteAppContainerProfile, and checks that its returned profile folder no
 longer exists. This does not claim to independently enumerate every internal
 Windows registry object. Cleanup failure is returned as failure, never success.
@@ -43,7 +55,7 @@ random profile identifier is preserved when available. Failure-injection code an
 its profile-cleanup entry point exist only in test builds compiled with explicit
 test symbols; the production helper contains neither.
 
-PowerShell is offered as a local runtime candidate; it may be unavailable in LPAC
+PowerShell is only an internal sandbox test candidate. It may be unavailable in LPAC
 on a particular Windows installation. No COM/network capabilities or unrestricted
 fallback are added to make it work. On the validated Windows 11 build, Windows
 PowerShell did not start under this policy. Node code can launch accessible local

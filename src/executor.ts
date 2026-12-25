@@ -7,8 +7,10 @@ import { randomUUID } from 'node:crypto';
 import { access, copyFile, lstat, mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { ExecutionMode } from './types.ts';
 
 export type ExecuteRequest = {
+  executionMode?: ExecutionMode;
   runtime: 'node' | 'powershell';
   code: string;
   cwd: string;
@@ -70,17 +72,30 @@ async function validateInputTree(root: string, state = { entries: 0 }): Promise<
     if (stat.isDirectory()) await validateInputTree(absolute, state);
   }
 }
-function parseResult(text: string, start: number): ExecuteResult {
+function helperEnvironment(mode: ExecutionMode): NodeJS.ProcessEnv {
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const env: NodeJS.ProcessEnv = { SystemRoot: systemRoot, WINDIR: systemRoot };
+  // Give local programs their usual Windows directories and command search path
+  // without forwarding arbitrary host configuration or Node startup options.
+  if (mode === 'local') {
+    for (const key of ['PATH', 'PATHEXT', 'ComSpec', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP',
+      'SystemDrive', 'HOMEDRIVE', 'HOMEPATH', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432']) {
+      if (process.env[key]) env[key] = process.env[key];
+    }
+  }
+  return env;
+}
+function parseResult(text: string, start: number, mode: ExecutionMode): ExecuteResult {
   let raw: unknown;
-  try { raw = JSON.parse(text); } catch { return blank('failed', start, 'Sandbox helper returned an invalid response; completion and cleanup are uncertain.'); }
-  if (!raw || typeof raw !== 'object') return blank('failed', start, 'Sandbox helper response is missing.');
+  try { raw = JSON.parse(text); } catch { return blank('failed', start, 'Windows execution helper returned an invalid response; completion and cleanup are uncertain.'); }
+  if (!raw || typeof raw !== 'object') return blank('failed', start, 'Windows execution helper response is missing.');
   const value = raw as Record<string, unknown>;
   const statuses = ['completed', 'timeout', 'cancelled', 'unavailable', 'failed'];
-  if (typeof value.status !== 'string' || !statuses.includes(value.status) ||
+  if (value.executionMode !== mode || typeof value.status !== 'string' || !statuses.includes(value.status) ||
       typeof value.stdout !== 'string' || typeof value.stderr !== 'string' ||
       typeof value.truncated !== 'boolean' || typeof value.profileDeleted !== 'boolean' ||
       !(value.exitCode === null || (typeof value.exitCode === 'number' && Number.isInteger(value.exitCode)))) {
-    return blank('failed', start, 'Sandbox helper response did not match its contract; cleanup is uncertain.');
+    return blank('failed', start, 'Windows execution helper response did not match its contract; cleanup is uncertain.');
   }
   const status = value.profileDeleted ? value.status as ExecuteResult['status'] : 'failed';
   const profileId = typeof value.profileId === 'string' && /^WhaleLife\.Computer\.[0-9a-f]{32}$/.test(value.profileId)
@@ -91,7 +106,7 @@ function parseResult(text: string, start: number): ExecuteResult {
     ...(!value.profileDeleted ? { reason: `Sandbox profile cleanup was incomplete or unverified.${profileId ? ` Owned profile: ${profileId}.` : ''}` } : {}) };
 }
 
-/** Native Windows isolation only. cwd is an owned snapshot, never the user's source directory. */
+/** Both modes use the native Job broker and an owned temporary working directory. */
 export class WindowsExecutor {
   readonly #options: Required<ExecutorOptions>;
   constructor(options: ExecutorOptions) {
@@ -104,11 +119,11 @@ export class WindowsExecutor {
     };
   }
 
-  /** Read-only availability check; runtime compatibility is verified on each isolated launch. */
+  /** Read-only availability check. Compatibility is verified on each launch. */
   async probe(): Promise<{ available: boolean; reason?: string; runtimes: string[] }> {
     if (process.platform !== 'win32') return { available: false, reason: 'Only Windows is supported.', runtimes: [] };
     try { await access(this.#options.helperPath); }
-    catch { return { available: false, reason: 'The native Windows sandbox helper has not been built.', runtimes: [] }; }
+    catch { return { available: false, reason: 'The native Windows execution helper has not been built.', runtimes: [] }; }
     const runtimes: string[] = [];
     for (const [runtime, executable] of [['node', this.#options.nodePath], ['powershell', this.#options.powershellPath]]) {
       try { if ((await lstat(executable!)).isFile()) runtimes.push(runtime!); } catch { /* Missing optional runtime. */ }
@@ -119,6 +134,10 @@ export class WindowsExecutor {
   async execute(request: ExecuteRequest): Promise<ExecuteResult> {
     const start = Date.now();
     if (request.signal?.aborted) return blank('cancelled', start, 'Cancelled before execution.');
+    const { executionMode = 'sandbox' } = request;
+    if (executionMode !== 'sandbox' && !(executionMode === 'local' && request.runtime === 'node')) {
+      return blank('failed', start, 'Invalid execution mode or runtime.');
+    }
     if (!['node', 'powershell'].includes(request.runtime) || typeof request.code !== 'string' ||
         !request.code.trim() || Buffer.byteLength(request.code, 'utf8') > MAX_CODE_BYTES || request.code.includes('\0') ||
         !Number.isInteger(request.timeoutMs) || request.timeoutMs < 1 || request.timeoutMs > MAX_TIMEOUT_MS ||
@@ -140,13 +159,18 @@ export class WindowsExecutor {
       let executable: string;
       let args: string[];
       if (request.runtime === 'node') {
-        executable = path.join(runtimeDirectory, 'node.exe');
-        await copyFile(this.#options.nodePath, executable);
         const script = path.join(runtimeDirectory, 'task.cjs');
         await writeFile(script, request.code, { encoding: 'utf8', flag: 'wx' });
-        // Input trees are validated before launch; avoid Node's realpath walk over
-        // inaccessible volume ancestors. LPAC still enforces every actual file open.
-        args = ['--no-addons', '--no-global-search-paths', '--preserve-symlinks', '--preserve-symlinks-main', script];
+        if (executionMode === 'local') {
+          executable = this.#options.nodePath;
+          args = [script];
+        } else {
+          executable = path.join(runtimeDirectory, 'node.exe');
+          await copyFile(this.#options.nodePath, executable);
+          // Avoid Node's realpath walk over inaccessible volume ancestors.
+          // LPAC still enforces every actual file open.
+          args = ['--no-addons', '--no-global-search-paths', '--preserve-symlinks', '--preserve-symlinks-main', script];
+        }
       } else {
         executable = this.#options.powershellPath;
         const script = path.join(runtimeDirectory, 'task.ps1');
@@ -156,7 +180,7 @@ export class WindowsExecutor {
         args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script];
       }
       if (request.signal?.aborted) result = blank('cancelled', start, 'Cancelled before execution.');
-      else result = await this.#launch({ root: this.#options.scratchRoot, cwd, runtimeDirectory, executable,
+      else result = await this.#launch(executionMode, { root: this.#options.scratchRoot, cwd, runtimeDirectory, executable,
         arguments: args, timeoutMs: request.timeoutMs, maxOutputBytes: request.maxOutputBytes }, request.signal, start);
     } catch (error) {
       result = blank('failed', start, error instanceof Error ? error.message.slice(0, 1000) : 'Execution preparation failed.');
@@ -174,10 +198,10 @@ export class WindowsExecutor {
     return result!;
   }
 
-  #launch(envelope: Record<string, unknown>, signal: AbortSignal | undefined, start: number): Promise<ExecuteResult> {
+  #launch(mode: ExecutionMode, envelope: Record<string, unknown>, signal: AbortSignal | undefined, start: number): Promise<ExecuteResult> {
     return new Promise((resolve) => {
-      const child = spawn(this.#options.helperPath, [], { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
-        env: { SystemRoot: process.env.SystemRoot || 'C:\\Windows', WINDIR: process.env.SystemRoot || 'C:\\Windows' } });
+      const child = spawn(this.#options.helperPath, mode === 'local' ? ['--local-node'] : [], {
+        shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: helperEnvironment(mode) });
       const chunks: Buffer[] = [];
       let length = 0, invalidOutput = false, settled = false, forced = false;
       const finish = (result: ExecuteResult): void => {
@@ -197,11 +221,11 @@ export class WindowsExecutor {
         chunks.push(chunk);
       });
       child.stderr.on('data', () => { /* Drain trusted helper diagnostics without persisting arbitrary paths/content. */ });
-      child.on('error', () => finish(blank('unavailable', start, 'The native sandbox helper could not start.')));
+      child.on('error', () => finish(blank('unavailable', start, 'The native execution helper could not start.')));
       child.on('close', (code) => {
         if (forced || invalidOutput || code !== 0) {
-          finish(blank('failed', start, 'Sandbox helper ended without a verified result; completion and profile cleanup are uncertain.'));
-        } else finish(parseResult(Buffer.concat(chunks).toString('utf8').trim(), start));
+          finish(blank('failed', start, 'Windows execution helper ended without a verified result; completion and cleanup are uncertain.'));
+        } else finish(parseResult(Buffer.concat(chunks).toString('utf8').trim(), start, mode));
       });
       signal?.addEventListener('abort', cancel, { once: true });
       child.stdin.write(`${JSON.stringify(envelope)}\n`);

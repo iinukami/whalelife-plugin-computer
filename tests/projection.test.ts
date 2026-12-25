@@ -11,12 +11,13 @@ test('large transient results keep confirmed partial imports and cleanup failure
   const saved = [{ path: 'synthetic-output.txt', outcome: 'created', sha256: 'a'.repeat(64) }];
   const result: TaskResult = { id: 'synthetic-task', state: 'failed', steps: [
     { action: 'read', ok: true, result: { text: '合成正文'.repeat(20000) } },
-    { action: 'execute', ok: false, result: { status: 'completed', exitCode: 0, saved,
+    { action: 'execute', ok: false, result: { executionMode: 'local', status: 'completed', exitCode: 0, saved,
       outputsImported: false, importError: 'synthetic conflict', cleanupError: 'synthetic cleanup failure' } },
   ] };
   const projection = toolProjection(result);
   const evidence = projection.steps[1].result as Record<string, unknown>;
   assert.deepEqual(evidence.saved, saved);
+  assert.equal(evidence.executionMode, 'local');
   assert.equal(evidence.importError, 'synthetic conflict');
   assert.equal(evidence.cleanupError, 'synthetic cleanup failure');
   assert.equal(projection.state, 'failed');
@@ -27,9 +28,10 @@ test('large transient results keep confirmed partial imports and cleanup failure
 test('oversized path metadata is bounded while preserving how many outputs were saved', () => {
   const saved = Array.from({ length: 16 }, (_, index) => ({ path: '合成路径'.repeat(1000) + index, outcome: 'created' }));
   const result: TaskResult = { id: 'synthetic-task', state: 'failed', steps: [{ action: 'execute', ok: false,
-    result: { status: 'completed', exitCode: 0, saved, outputsImported: false, importError: 'synthetic conflict' } }] };
+    result: { executionMode: 'sandbox', status: 'completed', exitCode: 0, saved, outputsImported: false, importError: 'synthetic conflict' } }] };
   const projection = toolProjection(result), evidence = projection.steps[0].result as Record<string, unknown>;
   assert.equal(evidence.savedCount, 16);
+  assert.equal(evidence.executionMode, 'sandbox');
   assert.equal(evidence.outputsImported, false);
   assert.equal(evidence.importError, 'synthetic conflict');
   assert.equal(projection.state, 'failed');

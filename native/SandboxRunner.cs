@@ -15,8 +15,8 @@ using System.Threading;
 using System.Web.Script.Serialization;
 using Microsoft.Win32.SafeHandles;
 
-// This trusted broker never accepts an unrestricted fallback. The untrusted process
-// starts suspended, with LPAC/zero network capabilities, then enters a kill-on-close Job.
+// No arguments means LPAC. Only the trusted launch path selects local Node.
+// Both modes start suspended in a kill-on-close Job. Never retry in a different mode.
 internal static class SandboxRunner
 {
     sealed class Request {
@@ -33,6 +33,7 @@ internal static class SandboxRunner
 #endif
     }
     sealed class Result {
+        public string executionMode = "sandbox";
         public string status = "failed";
         public long? exitCode = null;
         public string stdout = "";
@@ -178,8 +179,9 @@ internal static class SandboxRunner
         if (!reader.Join(5000)) throw new InvalidOperationException("Output reader did not stop");
     }
 
-    static Result Run(Request r) {
-        Result result = new Result(); Stopwatch watch = Stopwatch.StartNew();
+    static Result Run(Request r, bool local) {
+        Result result = new Result { executionMode=local ? "local" : "sandbox" };
+        Stopwatch watch = Stopwatch.StartNew();
         string profile = "WhaleLife.Computer." + Guid.NewGuid().ToString("N");
         string profileDirectory = null; bool owned = false, profileAttempted = false, attributesInitialized = false, launched = false;
         SecurityIdentifier identity = null;
@@ -192,19 +194,25 @@ internal static class SandboxRunner
             Contained(r.root, r.cwd); Contained(r.root, r.runtimeDirectory);
             if (Full(r.cwd).Equals(Full(r.runtimeDirectory), StringComparison.OrdinalIgnoreCase) || Full(r.runtimeDirectory).StartsWith(Full(r.cwd) + "\\", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Runtime must be separate from task data");
             ValidateTree(r.cwd); ValidateTree(r.runtimeDirectory);
-            registrySid=RegistryReadCapability();
-            capabilityList=Allocate(new SidAndAttributes { sid=registrySid, attributes=4 });
-            profileAttempted=true;
-            int hr = CreateAppContainerProfile(profile, profile, "WhaleLife isolated task", capabilityList, 1, out sid);
-            if (hr != 0) Marshal.ThrowExceptionForHR(hr); owned = true;
-            result.profileId=profile;
-            identity = new SecurityIdentifier(sid);
-            IntPtr profilePath;
-            hr = GetAppContainerFolderPath(identity.Value, out profilePath);
-            if (hr != 0) Marshal.ThrowExceptionForHR(hr);
-            try { profileDirectory = Marshal.PtrToStringUni(profilePath); } finally { Marshal.FreeCoTaskMem(profilePath); }
-            Grant(r.cwd, identity, FileSystemRights.Modify);
-            Grant(r.runtimeDirectory, identity, FileSystemRights.ReadAndExecute);
+            if (local) {
+                if (!Path.IsPathRooted(r.executable) || !String.Equals(Path.GetFileName(r.executable),"node.exe",StringComparison.OrdinalIgnoreCase) ||
+                    r.arguments.Length!=1 || !String.Equals(r.arguments[0],Path.Combine(r.runtimeDirectory,"task.cjs"),StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Expected the configured Node runtime and task script");
+            } else {
+                registrySid=RegistryReadCapability();
+                capabilityList=Allocate(new SidAndAttributes { sid=registrySid, attributes=4 });
+                profileAttempted=true;
+                int hr = CreateAppContainerProfile(profile, profile, "WhaleLife isolated task", capabilityList, 1, out sid);
+                if (hr != 0) Marshal.ThrowExceptionForHR(hr); owned = true;
+                result.profileId=profile;
+                identity = new SecurityIdentifier(sid);
+                IntPtr profilePath;
+                hr = GetAppContainerFolderPath(identity.Value, out profilePath);
+                if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+                try { profileDirectory = Marshal.PtrToStringUni(profilePath); } finally { Marshal.FreeCoTaskMem(profilePath); }
+                Grant(r.cwd, identity, FileSystemRights.Modify);
+                Grant(r.runtimeDirectory, identity, FileSystemRights.ReadAndExecute);
+            }
             SecurityAttributes sa = new SecurityAttributes { length=Marshal.SizeOf(typeof(SecurityAttributes)), inherit=true };
             Check(CreatePipe(out outRead, out outWrite, ref sa, 0), "Create stdout pipe");
             Check(CreatePipe(out errRead, out errWrite, ref sa, 0), "Create stderr pipe");
@@ -212,12 +220,15 @@ internal static class SandboxRunner
             Check(SetHandleInformation(outRead,1,0), "Restrict stdout handle");
             Check(SetHandleInformation(errRead,1,0), "Restrict stderr handle");
             Check(SetHandleInformation(inWrite,1,0), "Restrict stdin handle");
-            IntPtr size=IntPtr.Zero; InitializeProcThreadAttributeList(IntPtr.Zero,4,0,ref size);
-            attributes=Marshal.AllocHGlobal(size); Check(InitializeProcThreadAttributeList(attributes,4,0,ref size),"Initialize sandbox attributes"); attributesInitialized=true;
-            capabilityMemory=Allocate(new SecurityCapabilities { sid=sid, capabilities=capabilityList, count=1, reserved=0 });
-            Attribute(attributes,0x00020009,capabilityMemory,Marshal.SizeOf(typeof(SecurityCapabilities)));
-            policyMemory=Marshal.AllocHGlobal(4); Marshal.WriteInt32(policyMemory,1);
-            Attribute(attributes,0x0002000f,policyMemory,4); // PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT
+            int attributeCount=local ? 2 : 4;
+            IntPtr size=IntPtr.Zero; InitializeProcThreadAttributeList(IntPtr.Zero,attributeCount,0,ref size);
+            attributes=Marshal.AllocHGlobal(size); Check(InitializeProcThreadAttributeList(attributes,attributeCount,0,ref size),"Initialize process attributes"); attributesInitialized=true;
+            if (!local) {
+                capabilityMemory=Allocate(new SecurityCapabilities { sid=sid, capabilities=capabilityList, count=1, reserved=0 });
+                Attribute(attributes,0x00020009,capabilityMemory,Marshal.SizeOf(typeof(SecurityCapabilities)));
+                policyMemory=Marshal.AllocHGlobal(4); Marshal.WriteInt32(policyMemory,1);
+                Attribute(attributes,0x0002000f,policyMemory,4); // PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT
+            }
             handlesMemory=Marshal.AllocHGlobal(IntPtr.Size*3);
             Marshal.WriteIntPtr(handlesMemory,0,inRead); Marshal.WriteIntPtr(handlesMemory,IntPtr.Size,outWrite); Marshal.WriteIntPtr(handlesMemory,IntPtr.Size*2,errWrite);
             Attribute(attributes,0x00020002,handlesMemory,IntPtr.Size*3);
@@ -226,47 +237,54 @@ internal static class SandboxRunner
             limits.processMemory=new UIntPtr(536870912); limits.jobMemory=new UIntPtr(1073741824);
             IntPtr limitsMemory=Allocate(limits);
             try { Check(SetInformationJobObject(job,9,limitsMemory,(uint)Marshal.SizeOf(typeof(JobExtendedLimits))),"Set job limits"); } finally { Marshal.FreeHGlobal(limitsMemory); }
-            IntPtr uiMemory=Marshal.AllocHGlobal(4); Marshal.WriteInt32(uiMemory,0xff);
-            try { Check(SetInformationJobObject(job,4,uiMemory,4),"Set job desktop restrictions"); } finally { Marshal.FreeHGlobal(uiMemory); }
+            if (!local) {
+                IntPtr uiMemory=Marshal.AllocHGlobal(4); Marshal.WriteInt32(uiMemory,0xff);
+                try { Check(SetInformationJobObject(job,4,uiMemory,4),"Set job desktop restrictions"); } finally { Marshal.FreeHGlobal(uiMemory); }
+            }
             // Windows 10+: bind during CreateProcess, closing the create/assign crash gap.
             // There is deliberately no fallback to post-creation AssignProcessToJobObject.
             jobListMemory=Marshal.AllocHGlobal(IntPtr.Size); Marshal.WriteIntPtr(jobListMemory,job);
             Attribute(attributes,0x0002000d,jobListMemory,IntPtr.Size);
-            string systemRoot=Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-            SortedDictionary<string,string> variables=new SortedDictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-            variables["SystemRoot"]=systemRoot; variables["WINDIR"]=systemRoot;
-            variables["ComSpec"]=Path.Combine(systemRoot,"System32","cmd.exe");
-            variables["PATH"]=r.runtimeDirectory+";"+Path.Combine(systemRoot,"System32")+";"+Path.Combine(systemRoot,"System32","WindowsPowerShell","v1.0");
-            variables["TEMP"]=r.cwd; variables["TMP"]=r.cwd; variables["USERPROFILE"]=r.cwd;
-            variables["LOCALAPPDATA"]=profileDirectory; variables["APPDATA"]=profileDirectory;
-            variables["NODE_SKIP_PLATFORM_CHECK"]="1";
-            StringBuilder envText=new StringBuilder(); foreach (KeyValuePair<string,string> pair in variables) envText.Append(pair.Key).Append('=').Append(pair.Value).Append('\0'); envText.Append('\0');
-            environment=Marshal.StringToHGlobalUni(envText.ToString());
+            // Local Node inherits the filtered Windows environment supplied to this broker.
+            if (!local) {
+                string systemRoot=Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+                SortedDictionary<string,string> variables=new SortedDictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+                variables["SystemRoot"]=systemRoot; variables["WINDIR"]=systemRoot;
+                variables["ComSpec"]=Path.Combine(systemRoot,"System32","cmd.exe");
+                variables["PATH"]=r.runtimeDirectory+";"+Path.Combine(systemRoot,"System32")+";"+Path.Combine(systemRoot,"System32","WindowsPowerShell","v1.0");
+                variables["TEMP"]=r.cwd; variables["TMP"]=r.cwd; variables["USERPROFILE"]=r.cwd;
+                variables["LOCALAPPDATA"]=profileDirectory; variables["APPDATA"]=profileDirectory;
+                variables["NODE_SKIP_PLATFORM_CHECK"]="1";
+                StringBuilder envText=new StringBuilder(); foreach (KeyValuePair<string,string> pair in variables) envText.Append(pair.Key).Append('=').Append(pair.Value).Append('\0'); envText.Append('\0');
+                environment=Marshal.StringToHGlobalUni(envText.ToString());
+            }
             StartupInfoEx startup=new StartupInfoEx(); startup.info.cb=Marshal.SizeOf(typeof(StartupInfoEx)); startup.info.flags=0x100; startup.info.stdin=inRead; startup.info.stdout=outWrite; startup.info.stderr=errWrite; startup.attributes=attributes;
             StringBuilder command=new StringBuilder(Quote(r.executable)); foreach (string arg in r.arguments) command.Append(' ').Append(Quote(arg));
-            Check(CreateProcess(r.executable,command,IntPtr.Zero,IntPtr.Zero,true,0x80000|0x4|0x400|0x08000000,environment,r.cwd,ref startup,out process),"Create LPAC process"); launched=true;
+            Check(CreateProcess(r.executable,command,IntPtr.Zero,IntPtr.Zero,true,0x80000|0x4|0x400|0x08000000,environment,r.cwd,ref startup,out process),local ? "Create local Node process" : "Create LPAC process"); launched=true;
 #if WHALELIFE_TEST_FAULTS
             if (r.testFault=="pause-after-create") {
                 Console.WriteLine(new JavaScriptSerializer().Serialize(new { testStage="created", pid=process.pid, profileId=profile }));
                 Console.Out.Flush(); Thread.Sleep(60000);
             }
 #endif
-            IntPtr token; Check(OpenProcessToken(process.process,8,out token),"Verify AppContainer token");
-            try {
-                IntPtr info=Marshal.AllocHGlobal(4); int required;
-                try { Check(GetTokenInformation(token,29,info,4,out required),"Query AppContainer token"); if (Marshal.ReadInt32(info)!=1) throw new InvalidOperationException("AppContainer token missing"); }
-                finally { Marshal.FreeHGlobal(info); }
-                GetTokenInformation(token,30,IntPtr.Zero,0,out required);
-                if (required<4 || required>65536) throw new InvalidOperationException("Invalid token capability list");
-                info=Marshal.AllocHGlobal(required);
+            if (!local) {
+                IntPtr token; Check(OpenProcessToken(process.process,8,out token),"Verify AppContainer token");
                 try {
-                    Check(GetTokenInformation(token,30,info,required,out required),"Query token capabilities");
-                    if (Marshal.ReadInt32(info)!=1) throw new InvalidOperationException("Unexpected sandbox capability count");
-                    SidAndAttributes tokenCapability=(SidAndAttributes)Marshal.PtrToStructure(new IntPtr(info.ToInt64()+IntPtr.Size),typeof(SidAndAttributes));
-                    if (!new SecurityIdentifier(tokenCapability.sid).Equals(new SecurityIdentifier(registrySid))) throw new InvalidOperationException("Unexpected sandbox capability SID");
-                }
-                finally { Marshal.FreeHGlobal(info); }
-            } finally { CloseHandle(token); }
+                    IntPtr info=Marshal.AllocHGlobal(4); int required;
+                    try { Check(GetTokenInformation(token,29,info,4,out required),"Query AppContainer token"); if (Marshal.ReadInt32(info)!=1) throw new InvalidOperationException("AppContainer token missing"); }
+                    finally { Marshal.FreeHGlobal(info); }
+                    GetTokenInformation(token,30,IntPtr.Zero,0,out required);
+                    if (required<4 || required>65536) throw new InvalidOperationException("Invalid token capability list");
+                    info=Marshal.AllocHGlobal(required);
+                    try {
+                        Check(GetTokenInformation(token,30,info,required,out required),"Query token capabilities");
+                        if (Marshal.ReadInt32(info)!=1) throw new InvalidOperationException("Unexpected sandbox capability count");
+                        SidAndAttributes tokenCapability=(SidAndAttributes)Marshal.PtrToStructure(new IntPtr(info.ToInt64()+IntPtr.Size),typeof(SidAndAttributes));
+                        if (!new SecurityIdentifier(tokenCapability.sid).Equals(new SecurityIdentifier(registrySid))) throw new InvalidOperationException("Unexpected sandbox capability SID");
+                    }
+                    finally { Marshal.FreeHGlobal(info); }
+                } finally { CloseHandle(token); }
+            }
             Close(ref outWrite); Close(ref errWrite); Close(ref inRead); Close(ref inWrite);
             CaptureBudget budget=new CaptureBudget(r.maxOutputBytes);
             output=new Capture(outRead,budget); outRead=IntPtr.Zero;
@@ -278,11 +296,11 @@ internal static class SandboxRunner
             outThread.Start();
             errThread=new Thread(error.Read); errThread.IsBackground=true; errThread.Start();
             Thread control=new Thread(delegate() { try { Console.ReadLine(); } catch { } Interlocked.Exchange(ref cancelRequested,1); }); control.IsBackground=true; control.Start();
-            if (ResumeThread(process.thread)==0xffffffff) throw new Win32Exception(Marshal.GetLastWin32Error(),"Resume isolated process");
+            if (ResumeThread(process.thread)==0xffffffff) throw new Win32Exception(Marshal.GetLastWin32Error(),"Resume task process");
             while (true) {
                 uint waited=WaitForSingleObject(process.process,25);
                 if (waited==0) { result.status="completed"; break; }
-                if (waited==0xffffffff) throw new Win32Exception(Marshal.GetLastWin32Error(),"Wait isolated process");
+                if (waited==0xffffffff) throw new Win32Exception(Marshal.GetLastWin32Error(),"Wait for task process");
                 if (Interlocked.CompareExchange(ref cancelRequested,0,0)!=0) { result.status="cancelled"; break; }
                 if (watch.ElapsedMilliseconds>=r.timeoutMs) { result.status="timeout"; break; }
             }
@@ -338,7 +356,7 @@ internal static class SandboxRunner
         }
         return result;
     }
-    public static int Main() {
+    public static int Main(string[] args) {
         Console.InputEncoding=new UTF8Encoding(false); Console.OutputEncoding=new UTF8Encoding(false);
         JavaScriptSerializer json=new JavaScriptSerializer(); json.MaxJsonLength=1048576;
         Result result;
@@ -352,7 +370,9 @@ internal static class SandboxRunner
                 Console.WriteLine(json.Serialize(new { testCleanup=deleted==0 })); return deleted==0 ? 0 : 1;
             }
 #endif
-            result=Run(request);
+            bool local=args.Length==1 && args[0]=="--local-node";
+            if (!local && args.Length!=0) throw new InvalidOperationException("Unknown execution mode");
+            result=Run(request,local);
         }
         catch (Exception) { result=new Result { status="failed",reason="Sandbox broker failed before verified completion; resource cleanup is uncertain",profileDeleted=false }; }
         try { Console.WriteLine(json.Serialize(result)); } catch (IOException) { return 2; }

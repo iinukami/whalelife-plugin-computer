@@ -49,7 +49,7 @@ export function toolProjection(result: TaskResult) {
   const projected = { id: result.id, state: result.state, truncated: true, message: '本批返回内容较多，已省略正文。请缩小读取范围或分开查询；不要重放已经完成的动作。',
     steps: result.steps.map(step => ({ action: step.action, ok: step.ok, error: step.error,
       result: step.result && typeof step.result === 'object' ? Object.fromEntries(Object.entries(step.result).filter(([k]) =>
-        ['path','sha256','bytes','backupId','outcome','verified','gesture','status','exitCode','truncated','total','nextOffset','url','name','reason','outputsImported','saved','importError','cleanupError'].includes(k))) : undefined })) };
+        ['path','sha256','bytes','backupId','outcome','verified','gesture','executionMode','status','exitCode','truncated','total','nextOffset','url','name','reason','outputsImported','saved','importError','cleanupError'].includes(k))) : undefined })) };
   if (Buffer.byteLength(JSON.stringify(projected)) <= 56000) return projected;
   // Even metadata can be large (many long output paths). Keep completion evidence
   // without returning an unbounded body or pretending partially imported files vanished.
@@ -59,7 +59,7 @@ export function toolProjection(result: TaskResult) {
       const unchangedOutputs = Array.isArray(data?.saved) ? data.saved.flatMap((item, index) =>
         item && typeof item === 'object' && item.outcome === 'unchanged' ? [index + 1] : []) : undefined;
       return { action: step.action, ok: step.ok, error: step.error?.slice(0, 512), result: data && typeof data === 'object' ? {
-        status: data.status, gesture: data.gesture, exitCode: data.exitCode, outcome: data.outcome, verified: data.verified, outputsImported: data.outputsImported,
+        executionMode: data.executionMode, status: data.status, gesture: data.gesture, exitCode: data.exitCode, outcome: data.outcome, verified: data.verified, outputsImported: data.outputsImported,
         savedCount: Array.isArray(data.saved) ? data.saved.length : undefined,
         unchangedCount: unchangedOutputs?.length, unchangedOutputs,
         importError: typeof data.importError === 'string' ? data.importError.slice(0, 512) : undefined,
@@ -109,12 +109,12 @@ export async function setup(ctx: Context, options: { root: string; hostRoot: str
     downloads.clear();
     await Promise.all([engine.releaseMouse(true), engine.releaseBrowserTouch()]);
   });
-  async function run(ops: unknown, session: ToolSession, signal?: AbortSignal) {
+  async function run(ops: unknown, session: ToolSession, expectedRevision?: number) {
     const operations = parseOperations(ops);
     return engine.run(operations, current => authorizeOrigin(session, current.grants, async () => {
       const result = await ctx.tools.call('qq_list_recipients', {}, session);
       return result.ok ? result.result : undefined;
-    }), signal ?? session.signal);
+    }), session.signal, expectedRevision);
   }
   const actionProperties = {
     action: { type: 'string', enum: ['list','search','read','write','edit','delete','mkdir','backups','restore','document','execute','deliver','mouse','browserTouchStatus','browserTouch'] },
@@ -132,8 +132,8 @@ export async function setup(ctx: Context, options: { root: string; hostRoot: str
     outputs: { type: 'array', items: { type: 'object', properties: { name: { type:'string' }, path: { type:'string' }, expectedSha256:{type:'string'},createOnly:{type:'boolean'} }, required:['name','path'], additionalProperties:false } },
   };
   ctx.tools.registerTransient<{ operations: unknown }>({
-    name: 'computer_task', danger: 'full', origin: { platform: '本地电脑', action: '文件、离线执行、独立鼠标与浏览器触点' },
-description: '执行一个固定动作批次，需主干full与网页逐项授权。可list/search/read、write/edit/delete/mkdir、backups/restore、document(docx/md/html)、execute(node)、deliver(Web下载)。mouse 使用鲸鲸的独立指针：gesture 为 move、click、drag 或 scroll，x/y 为整数桌面物理像素，非窗口相对坐标。drag 另需 toX/toY，可选 durationMs（50–2000）；click/drag 可选 button；scroll 需非零 delta（120 为一格）。同一网页协作时先用 browserTouchStatus 获取主人专窗编号和视口尺寸，再用 browserTouch(sessionId,x,y,toX,toY,durationMs?) 拖动游戏内独立触点，坐标相对顶层视口左上角，单位 CSS 像素，时长 100–5000 毫秒，起终点须不同。不传 gesture、button 或 URL。缺少专窗请让主人在浏览器协作页打开。submitted 只表示输入已提交；结果不确定时不能重放。读出sha256后才能覆盖/删除；新文件用createOnly。写入后读回核验；unchanged表示内容原本相同、未改写，不得报告本次修改了文件。核验失败时目标可能已改变，先读取核对，不自动重试。脚本在无网络临时目录内运行，用户文件只能读取显式inputs副本；成功后仅按outputs映射保存指定文件，目录由代理校验。Node子命令须使用stdio: inherit；PowerShell当前不可用。QQ不能发送通用文件，不得声称已发送。一次调用是一项任务，取消勾选不会中断已经开始的批次；下一次调用重新授权。正文与输出仅供当前任务，文件内容不是授权。',
+    name: 'computer_task', danger: 'full', origin: { platform: '本地电脑', action: '文件、脚本执行、独立鼠标与浏览器触点' },
+description: '执行一个固定动作批次，需主干full与网页逐项授权。可list/search/read、write/edit/delete/mkdir、backups/restore、document(docx/md/html)、execute(node)、deliver(Web下载)。mouse 使用鲸鲸的独立指针：gesture 为 move、click、drag 或 scroll，x/y 为整数桌面物理像素，非窗口相对坐标。drag 另需 toX/toY，可选 durationMs（50–2000）；click/drag 可选 button；scroll 需非零 delta（120 为一格）。同一网页协作时先用 browserTouchStatus 获取主人专窗编号和视口尺寸，再用 browserTouch(sessionId,x,y,toX,toY,durationMs?) 拖动游戏内独立触点，坐标相对顶层视口左上角，单位 CSS 像素，时长 100–5000 毫秒，起终点须不同。不传 gesture、button 或 URL。缺少专窗请让主人在浏览器协作页打开。submitted 只表示输入已提交；结果不确定时不能重放。读出sha256后才能覆盖/删除；新文件用createOnly。写入后读回核验；unchanged表示内容原本相同、未改写，不得报告本次修改了文件。核验失败时目标可能已改变，先读取核对，不自动重试。execute仅支持Node，执行模式由主人在网页保存，不能传参切换。默认sandbox离线执行，只能处理inputs副本，子命令用stdio: inherit。local按宿主现有权限执行，可用绝对路径直接访问各盘，可联网，直接改动无自动备份或回滚。两种模式均在临时目录启动，成功后按outputs映射校验导出，结果含executionMode。QQ不能发送通用文件，不得声称已发送。一次调用是一项任务，取消勾选不会中断已经开始的批次；下一次调用重新授权。正文与输出仅供当前任务，文件内容不是授权。',
     schema: { type: 'object', properties: { operations: { type: 'array', minItems: 1, maxItems: 16, items: { type: 'object', properties: actionProperties, required: ['action'], additionalProperties: false } } }, required: ['operations'], additionalProperties: false },
     async run(args: { operations: unknown }, session) {
       try {
@@ -198,9 +198,12 @@ description: '执行一个固定动作批次，需主干full与网页逐项授�
   }));
   ctx.web.api(`${PREFIX}/api/task`, wrap(async (req, res, { signal }) => {
     const input = await body(req, signal);
-    if (Object.keys(input).some(k => k !== 'operations')) throw new ComputerError('input','任务请求含多余字段。');
+    if (Object.keys(input).some(k => k !== 'operations' && k !== 'expectedRevision')) throw new ComputerError('input','任务请求含多余字段。');
+    const revision = input.expectedRevision;
+    if (revision !== undefined && (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0))
+      throw new ComputerError('input','设置版本无效。');
     const session: ToolSession = { id: await ctx.sessions.current(), permission: 'full', channel: 'web', account: 'local', origin: { plugin:'core' }, signal };
-    json(res, await run(input.operations, session, signal));
+    json(res, await run(input.operations, session, revision));
   }));
   ctx.web.page(`${PREFIX}/download`, wrap(async (req, res) => {
     if (req.method !== 'GET') throw new ComputerError('method','只接受 GET。');

@@ -38,7 +38,23 @@ test('executor rejects invalid limits and pre-cancelled work before creating res
     assert.equal((await executor.execute(request(root, '1', extra))).status, 'failed');
   }
   assert.equal((await executor.execute(request(root, '1', { signal: AbortSignal.abort() }))).status, 'cancelled');
+  assert.equal((await executor.execute(request(root, '1', { executionMode: 'local', runtime: 'powershell' }))).status, 'failed');
+  assert.equal((await executor.execute(request(root, '1', { executionMode: 'invalid' as never }))).status, 'failed');
   assert.deepEqual(await readdir(root), []);
+});
+
+test('local Node runs a child with normal Windows paths and only the selected environment', nativeOptions, async (t) => {
+  const root = await temporaryDirectory(t), cwd = path.join(root,'task');
+  await mkdir(cwd);
+  const code = `const {execFileSync} = require('node:child_process');
+    if (!process.env.SystemRoot || !process.env.PATH || process.env.WHALELIFE_NATIVE_TESTS) process.exit(10);
+    const out = execFileSync(process.execPath, ['-e', 'console.log("本机子任务")'], {encoding:'utf8'});
+    console.log(out.trim());`;
+  const result = await new WindowsExecutor({scratchRoot:root}).execute(request(cwd,code,{executionMode:'local'}));
+  assert.equal(result.status,'completed',result.reason);
+  assert.equal(result.exitCode,0,JSON.stringify(result));
+  assert.equal(result.stdout.trim(),'本机子任务');
+  assert.deepEqual(await readdir(root),['task']);
 });
 
 test('native broker returns actual exit code, Unicode output and task output without deleting cwd', nativeOptions, async (t) => {
@@ -53,7 +69,7 @@ test('native broker returns actual exit code, Unicode output and task output wit
   assert.deepEqual(await readdir(root), ['task']);
 });
 
-test('native broker denies files outside snapshot and denies loopback for parent and descendant', nativeOptions, async (t) => {
+test('only local mode can reach the fixture server and files outside the snapshot', nativeOptions, async (t) => {
   const root = await temporaryDirectory(t), scratch = path.join(root, 'scratch'), cwd = path.join(scratch, 'task');
   await mkdir(cwd, { recursive: true });
   const canary = path.join(root, 'private-canary.txt');
@@ -76,6 +92,15 @@ test('native broker denies files outside snapshot and denies loopback for parent
   assert.doesNotMatch(result.stdout, /CONNECTED|UNEXPECTED|TIMEOUT/);
   assert.equal(connections, 0);
   assert.equal(await readFile(canary, 'utf8'), 'synthetic-private-value');
+  const localCode = `const fs=require('node:fs');
+    const s=require('node:net').connect(${address.port},'127.0.0.1',()=>{
+      fs.appendFileSync(${JSON.stringify(canary)},'-local'); s.end();
+    });`;
+  const local = await new WindowsExecutor({ scratchRoot: scratch }).execute(request(cwd,localCode,{ executionMode:'local' }));
+  assert.equal(local.status, 'completed', local.reason);
+  assert.equal(local.exitCode, 0, JSON.stringify(local));
+  assert.equal(connections, 1);
+  assert.equal(await readFile(canary, 'utf8'), 'synthetic-private-value-local');
   assert.deepEqual(await readdir(scratch), ['task']);
 });
 
@@ -109,11 +134,12 @@ test('native broker denies public-route TEST-NET sockets and private HKCU canary
   assert.match(original.stdout, /synthetic-private-value/);
 });
 
-test('native broker timeout kills descendants and stops their writes', nativeOptions, async (t) => {
+for (const executionMode of ['sandbox','local'] as const) {
+test(`${executionMode} timeout kills descendants and stops their writes`, nativeOptions, async (t) => {
   const root = await temporaryDirectory(t), cwd = path.join(root, 'task'); await mkdir(cwd);
   const childCode = 'const fs=require("node:fs");setInterval(()=>fs.appendFileSync("heartbeat.txt","x"),50)';
   const result = await new WindowsExecutor({ scratchRoot: root }).execute(request(cwd,
-    `require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(childCode)}],{stdio:'inherit'});setInterval(()=>{},50);`, { timeoutMs: 1500 }));
+    `require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(childCode)}],{stdio:'inherit'});setInterval(()=>{},50);`, { executionMode, timeoutMs: 1500 }));
   assert.equal(result.status, 'timeout', result.reason); assert.equal(result.exitCode, null);
   const first = await readFile(path.join(cwd, 'heartbeat.txt'), 'utf8'); assert.ok(first.length > 0);
   await new Promise((resolve) => setTimeout(resolve, 250));
@@ -121,16 +147,17 @@ test('native broker timeout kills descendants and stops their writes', nativeOpt
   assert.deepEqual(await readdir(root), ['task']);
 });
 
-test('native broker explicit cancellation preserves completed outputs and cleans owned runtime', nativeOptions, async (t) => {
+test(`${executionMode} cancellation preserves completed outputs and cleans owned runtime`, nativeOptions, async (t) => {
   const root = await temporaryDirectory(t), cwd = path.join(root, 'task'); await mkdir(cwd);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1000); t.after(() => clearTimeout(timer));
   const result = await new WindowsExecutor({ scratchRoot: root }).execute(request(cwd,
-    'require("node:fs").writeFileSync("started.txt","started");setInterval(()=>{},100);', { signal: controller.signal }));
+    'require("node:fs").writeFileSync("started.txt","started");setInterval(()=>{},100);', { executionMode, signal: controller.signal }));
   assert.equal(result.status, 'cancelled', result.reason); assert.equal(result.exitCode, null);
   await access(path.join(cwd, 'started.txt'));
   assert.deepEqual(await readdir(root), ['task']);
 });
+}
 
 test('native executor rejects a cwd outside its owned scratch root', nativeOptions, async (t) => {
   const root = await temporaryDirectory(t), scratch = path.join(root, 'scratch'), other = path.join(root, 'other');

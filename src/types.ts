@@ -5,9 +5,11 @@
 export const CAPABILITIES = ['read', 'write', 'delete', 'restore', 'execute', 'installDependencies', 'manageSoftware', 'autonomous', 'mouseControl', 'browserTouch'] as const;
 export type Capability = typeof CAPABILITIES[number];
 export type Grants = Record<Capability, boolean>;
+export type ExecutionMode = 'sandbox' | 'local';
 export interface ComputerSettings {
   version: 1;
   grants: Grants;
+  executionMode: ExecutionMode;
   scope: 'workspace' | 'all';
   workspace: string;
   backupKeepDays: number;

@@ -264,6 +264,48 @@ test('HTTP handlers reject wrong methods, malformed JSON and oversized requests 
   assert.equal((await f.get(`${prefix}/api/state`)).status, 200);
 });
 
+test('only Web settings choose the execution mode; local execution still requires trusted origin, full and explicit grants', async t => {
+  const calls: ExecuteRequest[] = [];
+  const f = await fixture(t, {
+    async probe() { return {available:true,runtimes:['node']}; },
+    async execute(request) {
+      calls.push(request);
+      return {status:'completed',exitCode:0,stdout:'fixture',stderr:'',truncated:false,elapsedMs:1};
+    },
+  });
+  const tool = f.tools.get('computer_task')!;
+  const op = {action:'execute',runtime:'node',code:'synthetic program'};
+  const task = {operations:[op]};
+  const setMode = async (executionMode: 'local' | 'sandbox') => {
+    const {revision,settings} = await f.state();
+    const response = await f.post(prefix+'/api/settings',{revision,settings:{...settings,executionMode}});
+    assert.equal(response.status,200);
+    assert.equal((await f.state()).settings.executionMode,executionMode);
+  };
+  assert.equal((await f.state()).settings.executionMode,'sandbox');
+  await setMode('local');
+  assert.equal((await f.run([op])).receipt.code,'permission');
+  assert.equal((await f.post(prefix+'/api/task',task)).status,403);
+  await f.saveGrants({execute:true});
+  assert.equal((await tool.run(task,{...f.session(),permission:'ask'})).receipt.code,'permission');
+  assert.equal((await tool.run(task,{...f.session(),channel:'qq',account:'20001',sender:'10001',peer:'direct:10001',origin:{plugin:'qq'}})).receipt.code,'origin');
+  assert.equal((await tool.run(task,{...f.session(),channel:'plugin',account:'autonomy',origin:{plugin:'autonomy'}})).receipt.code,'permission');
+  assert.equal((await f.run([{...op,inputs:[{path:'source.txt',name:'in.txt'}]}])).receipt.code,'permission');
+  assert.equal((await f.run([{...op,outputs:[{path:'result.txt',name:'out.txt'}]}])).receipt.code,'permission');
+  assert.equal(calls.length,0);
+  assert.equal((await f.run([op])).content.steps[0].result.executionMode,'local');
+  const {revision} = await f.state();
+  assert.equal((await f.post(prefix+'/api/task',{...task,expectedRevision:revision-1})).status,409);
+  assert.equal((await f.post(prefix+'/api/task',{...task,expectedRevision:'local'})).status,400);
+  const web = await f.post(prefix+'/api/task',{...task,expectedRevision:revision});
+  assert.equal((await web.json() as any).steps[0].result.executionMode,'local');
+  await setMode('sandbox');
+  assert.equal((await f.run([{...op,executionMode:'local'}])).receipt.code,'input');
+  assert.equal((await f.post(prefix+'/api/task',{...task,executionMode:'local'})).status,400);
+  assert.equal((await f.run([op])).content.steps[0].result.executionMode,'sandbox');
+  assert.deepEqual(calls.map(call => call.executionMode),['local','local','sandbox']);
+});
+
 test('execution output stays transient and receipts never contain code or file body', async t => {
   const stdout = 'fixture stdout that must stay transient';
   const executor: FakeExecutor = {

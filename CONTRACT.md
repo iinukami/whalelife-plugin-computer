@@ -1,4 +1,4 @@
-# Computer 插件公开契约 v0.4.0
+# Computer 插件公开契约 v0.5.0
 
 插件 ID 为 `computer`，manifest API 版本为 `1.0.0`。当前不发布扩展服务，也没有主干或 QQ 的强依赖。所有业务动作通过一个临时模型工具或经过宿主认证的 Web API 进入同一任务引擎。
 
@@ -44,7 +44,7 @@
 
 目标文件已经原子创建或替换后，如果临时文件清理失败而未完成最终核验，也返回 `WRITE_UNVERIFIED`；即使随后清理重试成功，也不报告已核验。临时文件仍未清理时另外明确提示。不会通过删除目标文件来伪装回滚。网页保存请求期间锁定本次路径和正文，完整结束后恢复编辑，成功提示只对应已提交的内容。
 
-`execute.inputs` 最多 16 项，每项 `{ path, name }`；`outputs` 最多 16 项，每项 `{ name, path, expectedSha256?, createOnly? }`。`name` 是临时目录中的简单文件名，不可包含目录、保留设备名或大小写重复项。脚本工作目录只含输入副本，运行时文件位于另一只读目录。输入总量不超过单文件上限，输出逐文件校验。`timeoutSeconds` 范围 1–300，实际不超过任务设置。
+`execute.inputs` 最多 16 项，每项 `{ path, name }`；`outputs` 最多 16 项，每项 `{ name, path, expectedSha256?, createOnly? }`。`name` 是临时目录中的简单文件名，不可包含目录、保留设备名或大小写重复项。脚本在临时目录启动，该目录起初只含输入副本。沙箱内的运行时文件位于另一个只读目录。输入总量不超过单文件上限，输出逐文件校验。`timeoutSeconds` 范围 1–300，实际不超过任务设置。
 
 工具请求字符串累计最多 768,000 字节、6,000 个节点、嵌套深度 5；`text`/`code` 每字段最多 256,000 个字符，原生脚本进一步限制为 128 KiB。文档最多 2,000 段、每段 16,000 字符、总文字 512,000 字节。较大的资料应分步处理。
 
@@ -60,7 +60,7 @@
 
 `state` 为 `completed`、`failed` 或 `cancelled`；拒绝任务时为 `{ state: "rejected", error: { code, message }, retryAutomatically: false }`。外层工具调用 `ok` 仅表示协议调用完成，业务结果以这些字段为准。动作失败后不继续后续动作，已完成结果保留。
 
-执行结果含 `status`、`exitCode`、`stdout`、`stderr`、`truncated`、`elapsedMs`、`saved`、`outputsImported` 及可选失败说明。`status` 正常且 `exitCode === 0` 才能导出。`saved` 按原请求 `outputs` 顺序保留从第一项起已确认达到目标内容的连续前缀，每项区分 `unchanged` 与实际写入结果；`saved.length` 不能当成改写文件数。部分导出失败时保留该前缀并提供 `importError`，失败项本身可能已改变，必须先读取核对。清理失败提供失败状态或 `cleanupError`。超时和取消也不是成功。不得从“工具返回成功”或“文件生成成功”推断已向 QQ 发出文件。
+执行结果含 `executionMode`、`status`、`exitCode`、`stdout`、`stderr`、`truncated`、`elapsedMs`、`saved`、`outputsImported` 及可选失败说明。`status` 正常且 `exitCode === 0` 才能导出。`saved` 按原请求 `outputs` 顺序保留从第一项起已确认达到目标内容的连续前缀，每项区分 `unchanged` 与实际写入结果；`saved.length` 不能当成改写文件数。部分导出失败时保留该前缀并提供 `importError`，失败项本身可能已改变，必须先读取核对。清理失败提供失败状态或 `cleanupError`。超时和取消也不是成功。不得从“工具返回成功”或“文件生成成功”推断已向 QQ 发出文件。
 
 整个工具临时返回超出 56,000 字节时省略正文并设置 `truncated: true`，保留部分导入及清理失败信息，以及结果中的 `verified` 标记。元数据仍然过大时也省略路径，保留原有兼容字段和单项文件动作的 `verified`；执行输出的逐项元数据被省略，不新增执行结果整体的 `verified` 标记。此时 `savedCount` 表示原请求 `outputs` 中从第一项起已经确认达到目标内容的连续项数，包含未改写项；新增 `unchangedCount` 表示该前缀中的未改写项数，`unchangedOutputs` 列出它们在原请求 `outputs` 中的一基序号。没有读回核验标记不能推断已核验。调用者应缩小读取范围核对结果，不能重放已完成动作。持久回执仅保留受信任务编号、状态、动作及成功标记，不保存路径、文件正文、命令或输出。
 
@@ -85,7 +85,7 @@
 | `GET /plugins/computer/settings` | 设置和手动任务页面 |
 | `GET /plugins/computer/api/state` | `{ revision, settings, availability, tasks, limitations }` |
 | `POST /plugins/computer/api/settings` | `{ revision, settings }`，保存完整设置；并发冲突拒绝 |
-| `POST /plugins/computer/api/task` | `{ operations }`，返回任务结果 |
+| `POST /plugins/computer/api/task` | `{ operations, expectedRevision? }`，网页手动执行脚本时附带已显示的设置版本。启动前版本不一致则返回 409，不执行任务 |
 | `GET /plugins/computer/api/browser-touch` | 查询专窗，响应 `{ window }` |
 | `POST /plugins/computer/api/browser-touch/open` | `{ url }`，为主人指定的 HTTP(S) 网页打开专窗，响应 `{ window }` |
 | `POST /plugins/computer/api/browser-touch/close` | `{ sessionId }`，关闭对应专窗，响应 `{ window: null }` |
@@ -93,7 +93,11 @@
 
 POST 只接受 `application/json`，正文上限 1 MiB。错误返回 `{ error: { code, message } }`。状态接口的执行探测 `check: "files-only"` 仅验证代理和运行时文件存在，不是一次实际启动验收。两项安装能力返回 `available: false`。任务列表为内存中最近 100 项最小状态，重启不会恢复或重放任务。
 
-设置持久化经 `ctx.config.read/save('computer.json')`。所有能力初始为 false，`scope=workspace`；默认值及限制见 README。下载令牌随机生成、最多 100 个、30 分钟过期，只保存在内存中；停用清空。它不能绕过会话、当前读取授权和文件 SHA-256 检查。
+设置通过 `ctx.config.read/save('computer.json')` 持久化。所有能力初始为 false，`scope=workspace`。设置版本仍为 1，完整保存须带 `executionMode`。新装以及缺少该字段的旧配置使用 `sandbox`，显式非法值拒绝加载或保存。只有在设置页选择并成功保存 `local` 才会关闭离线沙箱。模式不授予 `execute`，也不改变来源和权限核验。任务按启动时的设置快照执行，不接受任务参数指定模式，启动失败不会切换模式重试。
+
+`local` 让 Node 和子命令使用宿主进程已有的本机权限，不申请提权。文件工具和显式 `inputs`、`outputs` 继续检查授权、范围和文件版本。本机脚本直接访问各盘、网络和系统设置时不经过文件工具，不受其目录和备份策略限制。`saved` 与 `outputsImported` 只描述映射导出，不代表脚本直接改动的范围或结果。
+
+下载令牌随机生成、最多 100 个、30 分钟过期，只保存在内存中；停用清空。它不能绕过会话、当前读取授权和文件 SHA-256 检查。
 
 ## 对外部契约的需求
 
@@ -101,4 +105,4 @@ QQ 通用文件发送仍缺公开方法、文件输入约定和实际发送回�
 
 跨多次工具调用保留同一任务授权需要宿主提供不可由模型伪造的执行身份及生命周期。当前只支持固定批次。
 
-网上冲浪插件的搜索、阅读和图片接口不等于通用文件下载，更不为其他子进程提供网络隔离。本版执行代理自行强制断网，联网协作留待后续版本。视觉感知由视觉插件提供，独立鼠标仅消费调用方给定的坐标和手势。
+网上冲浪插件的搜索、阅读和图片接口不等于通用文件下载，更不为其他子进程提供网络隔离。离线沙箱强制断网。本机执行没有这项隔离，联网能力取决于运行环境。视觉感知由视觉插件提供，独立鼠标仅消费调用方给定的坐标和手势。

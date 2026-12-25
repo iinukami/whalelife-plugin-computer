@@ -63,7 +63,7 @@ export class ComputerEngine {
     return { workspace: settings.workspace, scope: settings.scope, maxFileBytes: settings.maxFileBytes,
       trustedWorkspace: this.options.trustedWorkspace, protectedRoots: this.options.protectedRoots };
   }
-  run(operations: FileOperation[], authorize: (settings: ComputerSettings) => Promise<TaskOrigin>, signal?: AbortSignal): Promise<TaskResult> {
+  run(operations: FileOperation[], authorize: (settings: ComputerSettings) => Promise<TaskOrigin>, signal?: AbortSignal, expectedRevision?: number): Promise<TaskResult> {
     // This invocation, including its fixed operation list, is one plugin task. No model-supplied reusable permission token.
     return this.enqueue(async () => {
       const signals = [this.options.signal, signal].filter((s): s is AbortSignal => !!s);
@@ -78,6 +78,8 @@ export class ComputerEngine {
       }
       if (!origin) throw new ComputerError('conflict', '授权设置正在变化，请稍后重新发起任务。');
       const settings = chosen.settings; checkGrants(operations, settings.grants);
+      if (expectedRevision !== undefined && expectedRevision !== chosen.revision)
+        throw new ComputerError('conflict', '授权设置已改变，本次未执行。请刷新页面并核对执行模式。');
       const task: TaskSnapshot = { id: randomUUID(), origin, settings, startedAt: new Date().toISOString() };
       const entry = { id: task.id, state: 'running', startedAt: task.startedAt, origin, summary: operations.map(op => op.action).join(', ') };
       this.#tasks.unshift(entry); this.#tasks.splice(100);
@@ -138,7 +140,8 @@ export class ComputerEngine {
     if ((await lstat(scratchRoot)).isSymbolicLink()) throw new ComputerError('path', '执行目录不能是链接。');
     const scratchBase = await realpath(scratchRoot), cwd = await mkdtemp(join(scratchBase, 'task-'));
     const scope = this.scope(task.settings), saved: unknown[] = [];
-    let outcome: (ExecuteResult & { saved: unknown[]; outputsImported: boolean; importError?: string; cleanupError?: string }) | undefined;
+    const { executionMode } = task.settings;
+    let outcome: (ExecuteResult & { executionMode: typeof executionMode; saved: unknown[]; outputsImported: boolean; importError?: string; cleanupError?: string }) | undefined;
     try {
       let inputBytes = 0;
       for (const input of op.inputs ?? []) {
@@ -147,10 +150,10 @@ export class ComputerEngine {
         if (inputBytes > task.settings.maxFileBytes) throw new ComputerError('limit', '执行输入总量超过单任务限制。');
         await writeFile(join(cwd, input.name), source.bytes, { flag: 'wx', signal });
       }
-      const run = await executor.execute({ runtime: op.runtime, code: op.code, cwd,
+      const run = await executor.execute({ executionMode, runtime: op.runtime, code: op.code, cwd,
         timeoutMs: Math.min(op.timeoutSeconds ?? task.settings.taskTimeoutSeconds, task.settings.taskTimeoutSeconds) * 1000,
         maxOutputBytes: 24000, signal });
-      outcome = { ...run, saved, outputsImported: false };
+      outcome = { ...run, executionMode, saved, outputsImported: false };
       if (run.status === 'completed' && run.exitCode === 0) {
         const outputScope: FileScope = { workspace: cwd, scope: 'workspace', maxFileBytes: task.settings.maxFileBytes, protectedRoots: [] };
         for (const output of op.outputs ?? []) {

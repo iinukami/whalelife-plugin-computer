@@ -76,14 +76,15 @@ test('revocation during asynchronous source verification prevents a not-yet-star
   assert.equal(env.engine.tasks().length,0);
 });
 
-test('a running batch keeps its directory snapshot; following tasks use the updated directory',windows,async t => {
+test('a running batch keeps its directory and execution mode; queued tasks use the new settings',windows,async t => {
   const entered = deferred(), release = deferred();
   const env = await fixture(t,async () => { entered.resolve(); await release.promise; return success(); });
-  const first = env.engine.run([execution(),create('same-name.txt','old scope')],web); await entered.promise;
-  const second = env.engine.run([create('same-name.txt','new scope')],web);
-  try { await update(env.settings,value => { value.workspace = env.outside; }); }
+  const first = env.engine.run([execution(),execution(),create('same-name.txt','old scope')],web); await entered.promise;
+  const second = env.engine.run([execution(),create('same-name.txt','new scope')],web);
+  try { await update(env.settings,value => { value.workspace = env.outside; value.executionMode = 'local'; }); }
   finally { release.resolve(); }
   assert.equal((await first).state,'completed'); assert.equal((await second).state,'completed');
+  assert.deepEqual(env.calls.map(call => call.executionMode),['sandbox','sandbox','local']);
   assert.equal(await readFile(join(env.workspace,'same-name.txt'),'utf8'),'old scope');
   assert.equal(await readFile(join(env.outside,'same-name.txt'),'utf8'),'new scope');
   assert.notEqual(env.engine.tasks()[0].id,env.engine.tasks()[1].id);
@@ -103,6 +104,7 @@ test('nonzero exit and failed, unavailable or cancelled commands never report su
     await absent(join(env.workspace,'output-' + index + '.txt')); await absent(join(env.workspace,'after-' + index + '.txt'));
     assert.deepEqual(await readdir(env.scratch),[]);
   }
+  assert.deepEqual(env.calls.map(call => call.executionMode),cases.map(() => 'sandbox'),'sandbox failures must not trigger a local retry');
 });
 
 test('partial output import preserves confirmed saved files and leaves the conflicting file unchanged',windows,async t => {
@@ -129,7 +131,10 @@ test('file, execution input/output and download paths all use the same scope and
     [execution({inputs:[{path:outsideFile,name:'input.txt'}]})],
     [execution({outputs:[{name:'output.txt',path:join(env.outside,'new.txt'),createOnly:true}]})],
   ];
-  for (const operations of scoped) assert.equal((await env.engine.run(operations,web)).state,'failed');
+  for (const executionMode of ['sandbox','local'] as const) {
+    await update(env.settings,value => { value.executionMode = executionMode; });
+    for (const operations of scoped) assert.equal((await env.engine.run(operations,web)).state,'failed');
+  }
   await absent(join(env.outside,'new.txt')); assert.equal(env.deliveries.length,0);
   // Relaxing the directory setting permits ordinary outside files, but not host data.
   await update(env.settings,value => { value.scope = 'all'; });

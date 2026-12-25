@@ -17,7 +17,7 @@ const sdk = process.env.WHALELIFE_SDK;
 const source = fileURLToPath(new URL('../', import.meta.url));
 const enabled = {skip:!sdk ? 'WHALELIFE_SDK is unset: real host compatibility was not tested.' : process.platform !== 'win32' ? 'The computer plugin supports Windows only.' : false,timeout:20000};
 
-async function fixture(t: TestContext, options: { corruptFinalWrite?: boolean; virtualMouse?: boolean; browserTouch?: boolean } = {}) {
+async function fixture(t: TestContext, options: { corruptFinalWrite?: boolean; virtualMouse?: boolean; browserTouch?: boolean; nativeExecutor?: boolean } = {}) {
   let app: any;
   const cleanups: (() => unknown | Promise<unknown>)[] = [];
   // One ordered owner cleanup: close the isolated host/children before removing
@@ -45,6 +45,8 @@ async function fixture(t: TestContext, options: { corruptFinalWrite?: boolean; v
   const install = join(root,'plugins','computer'); await mkdir(install,{recursive:true});
   await cp(join(source,'src'),join(install,'src'),{recursive:true});
   await Promise.all(['index.ts','plugin.yaml'].map(name => cp(join(source,name),join(install,name))));
+  if (options.nativeExecutor)
+    await cp(join(source,'native','SandboxRunner.exe'),join(install,'native','SandboxRunner.exe'));
   const mouseLog = join(root,'synthetic-mouse-events.txt');
   if (options.virtualMouse) {
     // Exercise the real host child, permissions, routes and plugin lifecycle with
@@ -142,6 +144,49 @@ ${entry}`);
   };
   return {root,app,install,url,request,current,session,marker,observed,authorizeFiles,record,interference,mouseLog,touchLog};
 }
+
+test('only a saved local mode allows the real host worker to change a fixture outside its workspace', {
+  ...enabled, skip: enabled.skip || process.env.WHALELIFE_NATIVE_TESTS !== '1',
+}, async t => {
+  const f = await fixture(t,{nativeExecutor:true});
+  const target = join(f.root,'outside-workspace.txt');
+  await writeFile(target,'original');
+  const code = `const fs=require('node:fs'), target=${JSON.stringify(target)};
+    try { fs.appendFileSync(target,'-changed'); console.log(fs.readFileSync(target,'utf8')); }
+    catch(e) { console.log(e.code); }`;
+  const operations = [{action:'execute',runtime:'node',code}];
+  const state = async () => await (await f.request('/plugins/computer/api/state')).json() as any;
+  const initial = await state();
+  assert.equal(initial.settings.executionMode,'sandbox');
+  assert.equal(initial.settings.grants.execute,false);
+  const save = async (executionMode:'sandbox'|'local') => {
+    const {settings,revision} = await state();
+    assert.equal(settings.scope,'workspace');
+    settings.grants.execute = true;
+    settings.executionMode = executionMode;
+    const response = await f.request('/plugins/computer/api/settings',{settings,revision});
+    assert.equal(response.status,200);
+  };
+  const check = async (mode:'sandbox'|'local', expected:string) => {
+    const {result} = await f.app.tools.call('computer_task',{operations},f.session);
+    assert.equal(result.state,'completed',JSON.stringify(result));
+    const step = result.steps[0].result;
+    assert.equal(step.executionMode,mode);
+    if (mode === 'sandbox') assert.match(step.stdout.trim(),/^(EACCES|EPERM)$/);
+    else assert.equal(step.stdout.trim(),expected);
+    assert.equal(await readFile(target,'utf8'),expected);
+  };
+  await save('sandbox');
+  await check('sandbox','original');
+  await save('local');
+  await f.app.runtime.action('computer','reload');
+  assert.equal((await state()).settings.executionMode,'local');
+  for (const permission of ['ask','off'])
+    assert.equal((await f.app.tools.call('computer_task',{operations},{...f.session,permission})).ok,false);
+  await check('local','original-changed');
+  await save('sandbox');
+  await check('sandbox','original-changed');
+});
 
 test('independent touch grant binds the Web game, supports model status and drag, and releases the window on stop',enabled,async t => {
   const f = await fixture(t,{browserTouch:true});

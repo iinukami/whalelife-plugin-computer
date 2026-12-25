@@ -9,7 +9,7 @@ import { CAPABILITIES, ComputerError } from './types.ts';
 export function defaults(workspace: string): ComputerSettings {
   return {
     version: 1, grants: Object.fromEntries(CAPABILITIES.map(key => [key, false])) as ComputerSettings['grants'],
-    scope: 'workspace', workspace: resolve(workspace), backupKeepDays: 30, backupMaxBytes: 1024 * 1024 * 1024,
+    executionMode: 'sandbox', scope: 'workspace', workspace: resolve(workspace), backupKeepDays: 30, backupMaxBytes: 1024 * 1024 * 1024,
     maxFileBytes: 16 * 1024 * 1024, taskTimeoutSeconds: 120,
   };
 }
@@ -24,11 +24,13 @@ function integer(value: unknown, min: number, max: number, name: string): number
 }
 export function validateSettings(value: unknown): ComputerSettings {
   const input = object(value);
-  const keys = ['version', 'grants', 'scope', 'workspace', 'backupKeepDays', 'backupMaxBytes', 'maxFileBytes', 'taskTimeoutSeconds'];
+  const keys = ['version', 'grants', 'executionMode', 'scope', 'workspace', 'backupKeepDays', 'backupMaxBytes', 'maxFileBytes', 'taskTimeoutSeconds'];
   if (Object.keys(input).some(k => !keys.includes(k)) || keys.some(k => !Object.hasOwn(input, k)))
     throw new ComputerError('settings', '设置字段不完整或含未知字段。');
   if (input.version !== 1 || !['workspace', 'all'].includes(input.scope as string))
     throw new ComputerError('settings', '设置版本或目录范围无效。');
+  if (input.executionMode !== 'sandbox' && input.executionMode !== 'local')
+    throw new ComputerError('settings', '脚本执行模式无效。');
   const grants = object(input.grants);
   if (Object.keys(grants).some(k => !CAPABILITIES.includes(k as never)) || CAPABILITIES.some(k => typeof grants[k] !== 'boolean'))
     throw new ComputerError('settings', '每项能力必须显式勾选或取消。');
@@ -40,6 +42,7 @@ export function validateSettings(value: unknown): ComputerSettings {
   if (workspace === win32.parse(workspace).root) throw new ComputerError('settings', '不能将整个磁盘作为工作目录，请使用具体文件夹。');
   return {
     version: 1, grants: { ...grants } as ComputerSettings['grants'], scope: input.scope as ComputerSettings['scope'], workspace,
+    executionMode: input.executionMode,
     backupKeepDays: integer(input.backupKeepDays, 1, 3650, '副本保留天数'),
     backupMaxBytes: integer(input.backupMaxBytes, 1024 * 1024, 1024 ** 4, '副本容量'),
     maxFileBytes: integer(input.maxFileBytes, 1024, 64 * 1024 * 1024, '单文件上限'),
@@ -48,9 +51,9 @@ export function validateSettings(value: unknown): ComputerSettings {
 }
 function storedSettings(value: unknown): ComputerSettings {
   const input = object(value), grants = object(input.grants);
-  // Stored configurations predate either pointer capability. Explicit values,
-  // including malformed ones, must still go through full validation.
-  return validateSettings({ ...input, grants: { mouseControl: false, browserTouch: false, ...grants } });
+  // Only missing legacy fields receive defaults. An existing execute grant or
+  // all-files scope never constitutes consent to local execution.
+  return validateSettings({ executionMode: 'sandbox', ...input, grants: { mouseControl: false, browserTouch: false, ...grants } });
 }
 export class SettingsStore {
   #revision = 0;

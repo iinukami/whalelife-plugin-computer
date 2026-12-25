@@ -46,7 +46,7 @@ class Element {
 }
 
 const settings = (): ComputerSettings => ({
-  version: 1,
+  version: 1, executionMode: 'sandbox',
   grants: Object.fromEntries(CAPABILITIES.map(cap => [cap, ['read', 'write', 'delete', 'restore'].includes(cap)])) as ComputerSettings['grants'],
   scope: 'workspace', workspace: 'C:\\fixture', backupKeepDays: 30, backupMaxBytes: 64 * 1048576,
   maxFileBytes: 4 * 1048576, taskTimeoutSeconds: 60,
@@ -135,6 +135,99 @@ test('page is self-contained, exposes every grant and has executable inline scri
   assert.ok(view.requests.every(request => request.credentials === 'same-origin'));
   assert.equal(view.get('save-settings').disabled, false);
   assert.equal(view.get('panel-settings').hidden, true);
+});
+
+test('advanced settings only disclose the local execution option without saving or granting anything', async () => {
+  for (const legacy of [false,true]) {
+    const view = await page({configure:state => { if (legacy) delete state.settings.executionMode; }});
+    const panel = view.get('advanced-settings'), toggle = view.get('advanced-toggle'), checkbox = view.get('setting-local-execution');
+    assert.equal(toggle.attributes.type,'button');
+    assert.equal(toggle.attributes['aria-controls'],panel.id);
+    assert.equal(toggle.attributes['aria-expanded'],'false'); assert.equal(panel.hidden,true);
+    assert.equal(checkbox.checked,false);
+    assert.match(view.html,/>高级设置<\/button>\s*<div id="advanced-settings" hidden>[\s\S]+?关闭离线沙箱，使用本机权限执行<\/label>\s*<small id="local-execution-risk">关闭沙箱后，命令可直接改动本机文件和系统设置，相关风险由你承担。<\/small>/);
+    assert.equal(checkbox.attributes['aria-describedby'],'local-execution-risk');
+    for (const hidden of [false,true]) {
+      await view.fire(toggle.id,'click');
+      assert.equal(panel.hidden,hidden); assert.equal(toggle.attributes['aria-expanded'],String(!hidden));
+      assert.equal(checkbox.checked,false); assert.equal(view.get('grant-execute').checked,false);
+      assert.match(view.get('execute-mode').textContent,/离线沙箱/);
+    }
+    assert.equal(view.requests.length,1);
+    await view.fire('settings-form','submit');
+    assert.equal(view.requests.at(-1)!.body.settings.executionMode,'sandbox');
+    assert.equal(view.requests.at(-1)!.body.settings.grants.execute,false);
+  }
+});
+
+test('execution mode is a saved setting, independent of the execute grant, and can be switched back', async () => {
+  const view = await page({configure:state => { state.availability.execute = {available:true,runtimes:['node']}; },
+    task:() => result('execute',{status:'completed',exitCode:0,executionMode:'local'})});
+  const checkbox = view.get('setting-local-execution'), mode = view.get('execute-mode');
+  await view.fire('advanced-toggle','click');
+  checkbox.checked = true; await view.fire(checkbox.id,'change'); await view.fire('advanced-toggle','click');
+  assert.equal(checkbox.checked,true); assert.equal(view.requests.length,1);
+  assert.match(mode.textContent,/离线沙箱/); assert.match(view.get('grant-execute-note').textContent,/离线沙箱/);
+  await view.fire('settings-form','submit');
+  assert.equal(view.requests.at(-1)!.body.settings.executionMode,'local');
+  assert.equal(view.requests.at(-1)!.body.settings.grants.execute,false);
+  assert.equal(view.requests.at(-1)!.body.settings.scope,'workspace');
+  assert.match(mode.textContent,/本机执行.*各磁盘.*不会自动备份/);
+  assert.match(view.get('grant-execute-note').textContent,/本机执行/);
+  view.get('execute-code').value = 'console.log(1)'; await view.fire('execute-form','submit');
+  assert.equal(taskRequests(view).length,0);
+  view.get('grant-execute').checked = true; await view.fire('settings-form','submit');
+  await view.fire('advanced-toggle','click'); checkbox.checked = false; await view.fire(checkbox.id,'change');
+  assert.match(mode.textContent,/本机执行/);
+  await view.fire('execute-form','submit');
+  assert.equal(taskRequests(view).length,1);
+  assert.equal('executionMode' in taskRequests(view)[0].body.operations[0],false);
+  assert.equal(taskRequests(view)[0].body.expectedRevision,view.state.revision);
+  assert.match(view.get('execute-result').textContent,/本机执行/);
+  assert.equal(checkbox.checked,false,'status refresh preserves unsaved settings');
+  await view.fire('settings-form','submit');
+  assert.equal(view.requests.at(-1)!.body.settings.executionMode,'sandbox');
+  assert.equal(view.requests.at(-1)!.body.settings.grants.execute,true);
+  assert.match(mode.textContent,/离线沙箱/);
+  assert.doesNotMatch(view.get('grant-execute-note').textContent,/本机执行/);
+});
+
+test('a timed out local script still reports its mode and timeout', async () => {
+  const view = await page({configure:state => {
+    state.settings.grants.execute = true; state.settings.executionMode = 'local';
+    state.availability.execute = {available:true,runtimes:['node']};
+  }, task:() => ({id:'timeout',state:'cancelled',steps:[{action:'execute',ok:false,
+    result:{executionMode:'local',status:'timeout',exitCode:null}}]})});
+  view.get('execute-code').value = 'console.log(1)'; await view.fire('execute-form','submit');
+  assert.match(view.get('execute-result').textContent,/本机执行.*已达到执行超时/s);
+});
+
+test('a rejected mode change preserves the draft but never presents it as saved', async () => {
+  for (const mode of ['sandbox','local']) {
+    const view = await page({configure:state => { state.settings.executionMode = mode; },
+      respond:req => req.path.endsWith('/settings') ? {status:400,data:{error:{message:'无法保存设置'}}} : undefined});
+    assert.equal(view.get('advanced-settings').hidden,true);
+    const checkbox = view.get('setting-local-execution');
+    assert.equal(checkbox.checked,mode === 'local');
+    await view.fire('advanced-toggle','click'); checkbox.checked = !checkbox.checked;
+    await view.fire('settings-form','submit');
+    assert.equal(view.requests.length,2);
+    assert.equal(checkbox.checked,mode !== 'local'); assert.equal(checkbox.disabled,false);
+    assert.match(view.get('execute-mode').textContent,mode === 'local' ? /本机执行/ : /离线沙箱/);
+    assert.match(view.get('notice').textContent,/无法保存设置/);
+  }
+});
+
+test('a task refresh after another tab restored the sandbox cannot silently reapply stale local mode', async () => {
+  const view = await page({configure:state => { state.settings.executionMode = 'local'; },
+    respond:req => req.path.endsWith('/settings') && req.body.revision !== 'r2' ? {status:409,data:{error:{message:'设置已在其他窗口改变'}}} : undefined});
+  view.state.settings.executionMode = 'sandbox'; view.state.revision = 'r2';
+  await view.fire('refresh-tasks','click');
+  assert.match(view.get('execute-mode').textContent,/离线沙箱/);
+  await view.fire('settings-form','submit');
+  assert.equal(view.requests.at(-1)!.body.revision,'r1');
+  assert.match(view.get('notice').textContent,/设置已在其他窗口改变/);
+  assert.equal(view.state.settings.executionMode,'sandbox');
 });
 
 test('read text and file names remain text; overwrites use the read version', async () => {

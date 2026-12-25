@@ -10,10 +10,34 @@ import { CAPABILITIES, ComputerError } from '../src/types.ts';
 test('settings deny every capability by default and reject unsafe paths or unknown grants', () => {
   const value = defaults('D:\\synthetic\\workspace');
   assert.ok(Object.values(value.grants).every(v => v === false));
+  assert.equal(value.executionMode,'sandbox');
   assert.equal(value.grants.mouseControl,false);
   for (const workspace of ['\\\\server\\share', 'D:\\', 'D:\\test\\..\\private', 'D:\\file:stream', 'relative', 'D:\\trailing.', 'D:\\aux', 'D:\\safe\\COM1'])
     assert.throws(() => validateSettings({ ...value, workspace }));
   assert.throws(() => validateSettings({ ...value, grants: { ...value.grants, unrestricted: true } }));
+});
+
+test('upgrading a granted executor keeps the sandbox until a valid mode is saved, including across reloads', async () => {
+  const {executionMode: _mode,...legacy} = defaults('D:\\synthetic\\workspace');
+  legacy.scope = 'all'; legacy.grants.execute = true;
+  const writes: unknown[] = [];
+  const load = (stored: unknown) => SettingsStore.load(legacy.workspace,stored,async row => { writes.push(structuredClone(row)); });
+  let store = await load({revision:9,settings:legacy});
+  assert.deepEqual(store.snapshot(),{revision:9,settings:{...legacy,executionMode:'sandbox'}});
+  await assert.rejects(store.save(9,legacy),ComputerError);
+  for (const executionMode of [null,true,1,'LOCAL','']) {
+    const settings = {...legacy,executionMode};
+    await assert.rejects(load({revision:9,settings}),ComputerError);
+    await assert.rejects(store.save(9,settings),ComputerError);
+  }
+  assert.equal(writes.length,0);
+  for (const executionMode of ['local','sandbox']) {
+    const {revision,settings} = store.snapshot();
+    await store.save(revision,{...settings,executionMode});
+    store = await load(writes.at(-1));
+    assert.deepEqual(store.snapshot(),{revision:revision+1,settings:{...legacy,executionMode}});
+  }
+  assert.equal(writes.length,2);
 });
 
 test('persisted legacy settings only gain a disabled mouse grant and retain their revision and choices', async () => {
@@ -84,7 +108,8 @@ test('settings conflicts and persistence failure do not silently change authoriz
   await store.save(0, before.settings);
   assert.ok(persisted); assert.equal(store.snapshot().settings.grants.write, true);
   await assert.rejects(() => store.save(0, before.settings), /其他窗口/);
-  fail = true; const next = store.snapshot(); next.settings.grants.write = false;
+  fail = true; const next = store.snapshot(); next.settings.grants.write = false; next.settings.executionMode = 'local';
   await assert.rejects(() => store.save(next.revision, next.settings), /synthetic/);
   assert.equal(store.snapshot().settings.grants.write, true);
+  assert.equal(store.snapshot().settings.executionMode,'sandbox');
 });
